@@ -1,0 +1,83 @@
+// 京王のデータを中継してキャッシュするCloudflare Worker。
+// 生徒が何人アクセスしても、京王側への取得は「20秒に1回(位置)」「30分に1回(時刻表)」で済みます。
+
+const UPSTREAM = "https://i.opentidkeio.jp";
+const ALLOWED_ORIGINS = [
+  "https://YOUR-GITHUB-NAME.github.io", // ← GitHub PagesのURLに書き換える
+  "http://localhost:8000",              // ← ローカル確認用
+];
+const TTL = { traffic: 20, config: 3600, dia: 1800 }; // 秒
+const UA = "tsugaku-navi/0.1 (school project; cached proxy)";
+
+class HttpError extends Error {
+  constructor(status) { super(`upstream ${status}`); this.status = status; }
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const origin = request.headers.get("Origin");
+    if (origin && !ALLOWED_ORIGINS.includes(origin)) return json({ error: "forbidden" }, 403);
+    const cors = {
+      "Access-Control-Allow-Origin": origin || ALLOWED_ORIGINS[0],
+      "Access-Control-Allow-Methods": "GET, OPTIONS",
+      "Vary": "Origin",
+    };
+    if (request.method === "OPTIONS") return new Response(null, { headers: cors });
+    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, cors);
+
+    const { pathname } = new URL(request.url);
+    let ttl, text;
+    try {
+      if (pathname === "/api/traffic") {
+        ttl = TTL.traffic;
+        text = await cached(ctx, "traffic", ttl, () => get(`/data/traffic_info.json?ts=${Date.now()}`));
+      } else if (pathname === "/api/config") {
+        ttl = TTL.config;
+        text = await cached(ctx, "config", ttl, loadConfig);
+      } else {
+        const m = pathname.match(/^\/api\/dia\/([0-9A-Za-z]{1,8})$/);
+        if (!m) return json({ error: "not_found" }, 404, cors);
+        ttl = TTL.dia;
+        text = await cached(ctx, `dia-${m[1]}`, ttl, () => get(`/dia/${m[1]}.json?ts=${Date.now()}`));
+      }
+    } catch (e) {
+      return json({ error: "upstream_failed" }, e instanceof HttpError && e.status === 404 ? 404 : 502, cors);
+    }
+    return new Response(text, {
+      headers: { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${ttl}` },
+    });
+  },
+};
+
+async function cached(ctx, key, ttl, produce) {
+  const cache = caches.default;
+  const cacheKey = new Request(`https://cache.invalid/${key}`);
+  const hit = await cache.match(cacheKey);
+  if (hit) return hit.text();
+  const text = await produce();
+  ctx.waitUntil(cache.put(cacheKey, new Response(text, { headers: { "Cache-Control": `max-age=${ttl}` } })));
+  return text;
+}
+
+async function get(path) {
+  const res = await fetch(UPSTREAM + path, { headers: { "User-Agent": UA } });
+  if (!res.ok) throw new HttpError(res.status);
+  return res.text();
+}
+
+// 駅・種別・行先の一覧は、system.jsonで現在のバージョンを調べてから取得する
+async function loadConfig() {
+  const sys = JSON.parse(await get(`/config/system.json?ver=${Date.now()}`));
+  const ver = sys.system.find((x) => x.version).version;
+  const [pos, ikisaki, syasyu] = await Promise.all(
+    ["position", "ikisaki", "syasyu"].map((n) => get(`/config/${n}.json?ver=${ver}`).then(JSON.parse))
+  );
+  return JSON.stringify({ version: ver, pos: pos.pos, ikisaki: ikisaki.ikisaki, syasyu: syasyu.syasyu });
+}
+
+function json(obj, status = 200, headers = {}) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { ...headers, "Content-Type": "application/json; charset=utf-8" },
+  });
+}

@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>若葉台駅 登校ナビ</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f3f5f7; --card:#fff; --ink:#16202b; --sub:#5b6773; --line:#d9dee3; --blue:#1b4f9c;
+  --ok:#16794a; --ok-bg:#e3f4ea; --ng:#b3261e; --ng-bg:#fbe7e5; --warn:#7a5000; --warn-bg:#fff2d6;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#0f151b; --card:#18212a; --ink:#eaeff3; --sub:#9aa7b3; --line:#2b3742; --blue:#8db4ef;
+    --ok:#6fd49c; --ok-bg:#143325; --ng:#ff9a92; --ng-bg:#3b1a18; --warn:#f0c36a; --warn-bg:#3a2d10;
+  }
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0; background:var(--bg); color:var(--ink);
+  font:16px/1.6 "BIZ UDPGothic","Hiragino Sans","Yu Gothic",Meiryo,sans-serif;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+main{max-width:720px; margin:0 auto; padding:16px 14px 40px}
+h1{font-size:20px; margin:4px 0 12px}
+h2{font-size:17px; margin:0}
+.sub{color:var(--sub); font-size:13px}
+label{display:block; font-size:13px; color:var(--sub); margin-bottom:2px}
+select{
+  width:100%; font:inherit; padding:10px 12px; color:var(--ink); background:var(--card);
+  border:1px solid var(--line); border-radius:8px;
+}
+select:focus-visible,button:focus-visible{outline:3px solid var(--blue); outline-offset:2px}
+.goal{margin:12px 0 16px; padding:12px 14px; border-left:5px solid var(--blue); background:var(--card); border-radius:4px}
+.goal b{font-size:22px}
+.notice{margin:0 0 12px; padding:10px 12px; border-radius:8px; background:var(--warn-bg); color:var(--warn); font-size:14px}
+.board{background:var(--card); border:1px solid var(--line); border-radius:10px; margin:0 0 16px; overflow:hidden}
+.board>header{padding:12px 14px; border-bottom:1px solid var(--line)}
+ul{list-style:none; margin:0; padding:0}
+.row{display:grid; grid-template-columns:auto 1fr auto; gap:2px 12px; align-items:center; padding:12px 14px; border-top:1px solid var(--line)}
+.row:first-child{border-top:0}
+.chip{min-width:2.2em; text-align:center; padding:2px 6px; border-radius:4px; color:#fff; font-weight:700; background:#4a5560}
+.t1{background:#b3261e}.t2{background:#b05400}.t3{background:#136f7c}.t5{background:#5b4bb7}.t9{background:#1b4f9c}
+.dest{font-weight:700}
+.eta{font-variant-numeric:tabular-nums; text-align:right; font-weight:700}
+.meta{grid-column:2 / 4; font-size:13px; color:var(--sub)}
+.first{padding-top:16px; padding-bottom:16px}
+.first .eta{font-size:36px; line-height:1.1}
+.badge{display:inline-block; margin-left:6px; padding:0 8px; border-radius:99px; font-size:12px; font-weight:700}
+.ok .badge{background:var(--ok-bg); color:var(--ok)}
+.late .badge{background:var(--ng-bg); color:var(--ng)}
+.late .eta{color:var(--ng)}
+.delay{color:var(--ng); font-weight:700}
+.empty{padding:16px 14px; color:var(--sub)}
+footer{font-size:12px; color:var(--sub); margin-top:24px}
+</style>
+</head>
+<body>
+<main>
+  <h1>若葉台駅 登校ナビ</h1>
+
+  <label for="pattern">あなたの登校時刻</label>
+  <select id="pattern"></select>
+
+  <div class="goal" id="goal" aria-live="polite"></div>
+  <div id="notice"></div>
+  <div id="boards"></div>
+
+  <footer>
+    <p id="updated">更新を待っています…</p>
+    <p>学校の探究活動で作られた非公式ツールです。京王電鉄とは関係ありません。運行の最新情報は、京王電鉄の公式サイトやアプリで確認してください。</p>
+  </footer>
+</main>
+
+<script>
+"use strict";
+
+/* ===== 設定(ここを書き換える) ===== */
+const CONFIG = {
+  WORKER: "https://tsugaku-proxy.YOUR-SUBDOMAIN.workers.dev", // ← Workerのデプロイ先URL
+  STATION: {
+    st: "48",       // 時刻表APIの駅番号(若葉台)
+    id: "E048",     // 位置情報APIの駅ID(若葉台)
+    name: "若葉台",
+    // 若葉台に来る可能性がある列車だけを選ぶ。相模原線の列車と、京王線から橋本行きで来る列車。
+    // 他の駅に対応するときは、ここを変更する。
+    isCandidate: (t) => t.line === "S" || (t.line === "K" && t.ki === "1" && t.ik_tr === "054"),
+  },
+  WALK_MIN: 10,   // 駅から校門までの徒歩(分)
+  BUFFER_MIN: 3,  // 靴の履き替え・教室移動の余裕(分)
+  REFRESH_MS: 20000,
+  PATTERNS: [
+    { id: "g12", label: "1・2年生(8:25まで)", deadline: "8:25" },
+    { id: "g3a", label: "3年生・1限から(8:40まで)", deadline: "8:40" },
+    { id: "g3b", label: "3年生・空きコマ 通常時程(10:35まで)", deadline: "10:35" },
+    { id: "g3c", label: "3年生・空きコマ 短縮時程(10:15まで)", deadline: "10:15" },
+  ],
+};
+// ki: 0=上り(新宿方面) 1=下り(橋本方面)。若葉台に着く向きごとに分ける。
+const DIRS = [
+  { ki: "1", title: "調布・新宿方面から", sub: "橋本方面行き(下り)" },
+  { ki: "0", title: "橋本・多摩センター方面から", sub: "新宿方面行き(上り)" },
+];
+
+/* ===== 小さな道具 ===== */
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pad = (n) => String(n).padStart(2, "0");
+const store = {
+  get(k, d) { try { return localStorage.getItem(k) || d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* 保存できなくても動く */ } },
+};
+
+// 時刻はすべて「その日の0:00からの秒数(日本時間)」で扱う。0〜2時台は24時以降として扱う。
+function nowSec() {
+  const p = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Tokyo", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    .formatToParts(new Date());
+  const g = (t) => Number(p.find((x) => x.type === t).value);
+  const h = g("hour") % 24;
+  return (h < 3 ? h + 24 : h) * 3600 + g("minute") * 60 + g("second");
+}
+function parseHM(str) {
+  if (!str) return null;
+  const [h, m] = str.split(":").map(Number);
+  return (h < 3 ? h + 24 : h) * 3600 + m * 60;
+}
+function fmtHM(sec) {
+  const s = sec % 86400;
+  return `${Math.floor(s / 3600)}:${pad(Math.floor((s % 3600) / 60))}`;
+}
+function fmtCountdown(sec) {
+  if (sec <= 0) return "到着";
+  const m = Math.floor(sec / 60);
+  if (m >= 60) return `${Math.floor(m / 60)}時間${m % 60}分`;
+  return `${m}:${pad(sec % 60)}`;
+}
+
+/* ===== データ取得 ===== */
+const api = (path) => fetch(CONFIG.WORKER + path).then((r) => {
+  if (!r.ok) throw new Error(String(r.status));
+  return r.json();
+});
+
+const diaCache = new Map();
+setInterval(() => diaCache.clear(), 30 * 60 * 1000);
+function stopAt(trainId) {
+  if (!diaCache.has(trainId)) {
+    diaCache.set(trainId, api(`/api/dia/${encodeURIComponent(trainId)}`)
+      .then((d) => d.dy.find((s) => s.st === CONFIG.STATION.st && s.pa === "1") || null)
+      .catch(() => { diaCache.delete(trainId); return null; }));
+  }
+  return diaCache.get(trainId);
+}
+
+function flatten(traffic) {
+  const out = [];
+  for (const kind of ["TS", "TB"]) {
+    for (const slot of traffic[kind] || []) {
+      for (const p of slot.ps || []) {
+        out.push({ ...p, tr: p.tr.trim(), posId: slot.id, line: slot.sn, atStation: kind === "TS" });
+      }
+    }
+  }
+  return out;
+}
+
+function dataAgeSec(traffic) {
+  const d = traffic.up && traffic.up[0] && traffic.up[0].dt && traffic.up[0].dt[0];
+  if (!d) return null;
+  const t = Date.parse(`${d.yy}-${d.mt}-${d.dy}T${d.hh}:${d.mm}:${d.ss}+09:00`);
+  return Number.isNaN(t) ? null : (Date.now() - t) / 1000;
+}
+
+/* ===== 状態と表示 ===== */
+const state = { pattern: store.get("pattern", "g12"), cfg: null, trains: [], ageSec: null, failed: false, fetchedAt: null };
+
+async function refresh() {
+  try {
+    if (!state.cfg) {
+      const c = await api("/api/config");
+      state.cfg = {
+        pos: Object.fromEntries(c.pos.map((p) => [p.ID, p.name])),
+        ik: Object.fromEntries(c.ikisaki.map((i) => [i.code, i.name])),
+        sy: Object.fromEntries(c.syasyu.map((s) => [s.code, s])),
+      };
+    }
+    const traffic = await api("/api/traffic");
+    const candidates = flatten(traffic).filter(CONFIG.STATION.isCandidate);
+    const stops = await Promise.all(candidates.map((t) => stopAt(t.tr)));
+    const now = nowSec();
+    state.trains = candidates.map((t, i) => {
+      if (!stops[i]) return null;
+      const sched = parseHM(stops[i].tt || stops[i].ht);
+      const delay = parseInt(t.dl, 10) || 0;
+      return { ...t, sched, delay, eta: sched + delay * 60 };
+    }).filter((t) => t && t.eta - now > -90 && t.eta - now < 100 * 60)
+      .sort((a, b) => a.eta - b.eta);
+    state.ageSec = dataAgeSec(traffic);
+    state.fetchedAt = new Date();
+    state.failed = false;
+  } catch {
+    state.failed = true;
+  }
+  render();
+}
+
+function render() {
+  const pat = CONFIG.PATTERNS.find((p) => p.id === state.pattern) || CONFIG.PATTERNS[0];
+  const deadline = parseHM(pat.deadline);
+  const limit = deadline - (CONFIG.WALK_MIN + CONFIG.BUFFER_MIN) * 60;
+  const judge = nowSec() <= deadline; // 登校時刻を過ぎたら判定しない
+
+  $("#goal").innerHTML = `${esc(CONFIG.STATION.name)}駅に <b>${fmtHM(limit)}</b> までに着けば間に合います
+    <div class="sub">${pat.deadline} − 徒歩${CONFIG.WALK_MIN}分 − 余裕${CONFIG.BUFFER_MIN}分</div>`;
+
+  let notice = "";
+  if (state.failed) notice = "列車情報を取得できませんでした。電波のよい場所で、少し待ってからもう一度開いてください。";
+  else if (state.ageSec !== null && state.ageSec > 180) notice = `位置情報が${Math.round(state.ageSec / 60)}分前から更新されていません。京王電鉄の公式情報も確認してください。`;
+  $("#notice").innerHTML = notice ? `<p class="notice" role="status">${esc(notice)}</p>` : "";
+
+  $("#boards").innerHTML = state.cfg ? DIRS.map((d) => {
+    const rows = state.trains.filter((t) => t.ki === d.ki).slice(0, 5);
+    const list = rows.length
+      ? `<ul>${rows.map((t, i) => rowHtml(t, i === 0, judge, limit)).join("")}</ul>`
+      : `<p class="empty">いま、${esc(CONFIG.STATION.name)}駅に向かっている列車は見つかりません。</p>`;
+    return `<section class="board"><header><h2>${esc(d.title)}</h2><div class="sub">${esc(d.sub)}</div></header>${list}</section>`;
+  }).join("") : "";
+
+  if (state.fetchedAt) {
+    const f = state.fetchedAt;
+    $("#updated").textContent = `最終更新 ${pad(f.getHours())}:${pad(f.getMinutes())}:${pad(f.getSeconds())}(${CONFIG.REFRESH_MS / 1000}秒ごとに自動更新)`;
+  }
+  tick();
+}
+
+function rowHtml(t, first, judge, limit) {
+  const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
+  const destName = state.cfg.ik[t.ik_tr] || state.cfg.ik[t.ik] || "";
+  const dest = /方面$/.test(destName) ? destName : `${destName}行`;
+  const where = state.cfg.pos[t.posId] ? (t.atStation ? `${state.cfg.pos[t.posId]}駅に停車中` : `${state.cfg.pos[t.posId]}を走行中`) : "";
+  let cls = "", badge = "";
+  if (judge) {
+    const margin = Math.round((limit - t.eta) / 60);
+    if (t.eta <= limit) { cls = "ok"; badge = `<span class="badge">間に合う(あと${margin}分余裕)</span>`; }
+    else { cls = "late"; badge = `<span class="badge">遅刻の可能性</span>`; }
+  }
+  const delay = t.delay > 0 ? `<span class="delay">約${t.delay}分遅れ</span> ` : "";
+  return `<li class="row ${cls} ${first ? "first" : ""}">
+    <span class="chip t${esc(t.sy_tr)}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>
+    <span><span class="dest">${esc(dest)}</span>${badge}</span>
+    <span class="eta" data-eta="${t.eta}"></span>
+    <span class="meta">${esc(CONFIG.STATION.name)}着 ${fmtHM(t.eta)} ${delay}${esc(where)}</span>
+  </li>`;
+}
+
+function tick() {
+  const now = nowSec();
+  document.querySelectorAll("[data-eta]").forEach((el) => {
+    el.textContent = fmtCountdown(Number(el.dataset.eta) - now);
+  });
+}
+
+/* ===== 起動 ===== */
+const select = $("#pattern");
+select.innerHTML = CONFIG.PATTERNS.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join("");
+select.value = CONFIG.PATTERNS.some((p) => p.id === state.pattern) ? state.pattern : CONFIG.PATTERNS[0].id;
+select.addEventListener("change", () => { state.pattern = select.value; store.set("pattern", state.pattern); render(); });
+
+render();
+refresh();
+setInterval(refresh, CONFIG.REFRESH_MS);
+setInterval(tick, 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+</script>
+</body>
+</html>
