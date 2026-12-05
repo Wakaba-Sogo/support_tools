@@ -473,7 +473,6 @@ function findJourneys(trains, dias, o) {
     recs.push({ t, list, idx });
   }
 
-  // i番目からj番目へ進む区間の向きを判定(1=下り系/駅番号増、-1=上り系/駅番号減、0=不明)
   const dirOf = (list, i, j) => {
     const a = parseInt(list[i].st, 10), b = parseInt(list[j].st, 10);
     if (Number.isNaN(a) || Number.isNaN(b) || a === b) return 0;
@@ -497,12 +496,12 @@ function findJourneys(trains, dias, o) {
     const best = new Map();
     let frontier = [];
 
-    const scan = (r, i, legs, prevDir) => {
+    const scan = (r, i, legs, prevDir, transferSt) => {
       for (let j = i + 1; j < r.list.length; j++) {
         const st = r.list[j].st;
         const dNow = dirOf(r.list, i, j);
-        // 調布以外の乗り換え駅では、直前レグと逆向きへの乗り継ぎを弾く
-        if (prevDir && dNow && dNow !== prevDir && st !== chofuSt) continue;
+        // 乗り換え駅が調布以外の場合のみ、直前レグと逆向きへの乗り継ぎを弾く
+        if (transferSt && transferSt !== chofuSt && prevDir && dNow && dNow !== prevDir) continue;
         const arr = r.list[j].arr;
         const path = [...legs, leg(r, i, j)];
         if (st === T) {
@@ -516,7 +515,7 @@ function findJourneys(trains, dias, o) {
       }
     };
 
-    scan(r1, io, [], 0);
+    scan(r1, io, [], 0, null);
 
     for (let trip = 2; trip <= CONFIG.MAX_TRIPS && frontier.length; trip++) {
       const cur = frontier;
@@ -528,7 +527,7 @@ function findJourneys(trains, dias, o) {
           if (r === f.r) continue;
           const i = r.idx.get(f.st);
           if (i === undefined || i >= r.list.length - 1 || r.list[i].dep < f.arr + minT) continue;
-          scan(r, i, f.legs, f.dir);
+          scan(r, i, f.legs, f.dir, f.st);
         }
       }
     }
