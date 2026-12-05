@@ -34,6 +34,23 @@ export default {
       } else if (pathname === "/api/config") {
         ttl = TTL.config;
         text = await cached(ctx, "config", ttl, loadConfig);
+      } else if (pathname === "/api/dias") {
+        // 複数の列車の時刻表をまとめて返す(最大12本)。通信回数を減らすため。
+        const ids = (new URL(request.url).searchParams.get("ids") || "").split(",").filter(Boolean);
+        if (ids.length === 0 || ids.length > 12 || !ids.every((id) => /^[0-9A-Za-z]{1,8}$/.test(id))) {
+          return json({ error: "bad_request" }, 400, cors);
+        }
+        const out = {};
+        await Promise.all(ids.map(async (id) => {
+          try {
+            const t = await cached(ctx, `dia-${id}`, TTL.dia, () => get(`/dia/${id}.json?ts=${Date.now()}`));
+            out[id] = JSON.parse(t).dy || null;
+          } catch {
+            out[id] = null; // 見つからない・取得できない列車は null
+          }
+        }));
+        ttl = 60;
+        text = JSON.stringify(out);
       } else {
         const m = pathname.match(/^\/api\/dia\/([0-9A-Za-z]{1,8})$/);
         if (!m) return json({ error: "not_found" }, 404, cors);
