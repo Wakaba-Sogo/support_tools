@@ -586,8 +586,19 @@ function findJourneys(trains, dias, o) {
   }
 
   const all = found.filter((j) => j.dep - now > -30);
-  return all.filter((A) => !all.some((B) => B !== A && B.dep >= A.dep && B.arr <= A.arr &&
-    (B.dep > A.dep || B.arr < A.arr || B.legs.length < A.legs.length)));
+  // 「出発が同じか遅く、かつ到着が早い」明確な上位互換だけを間引き、別便や乗り継ぎ違いを残す
+  const pruned = all.filter(
+    (A) =>
+      !all.some(
+        (B) =>
+          B !== A &&
+          B.dep >= A.dep &&
+          B.arr < A.arr &&
+          B.legs.length <= A.legs.length
+      )
+  );
+  pruned.sort((a, b) => a.dep - b.dep || a.arr - b.arr);
+  return pruned.slice(0, 8);
 }
 
 function journeyBoard(judge, limit) {
