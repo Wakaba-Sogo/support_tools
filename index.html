@@ -490,18 +490,19 @@ function findJourneys(trains, dias, o) {
       arr: r.list[j].arr,
       toName: stationName(r.list[j].st),
       dir: dirOf(r.list, i, j),
+      isTerminus: j === r.list.length - 1,
     });
 
     let goal = null;
     const best = new Map();
     let frontier = [];
 
-    const scan = (r, i, legs, prevDir, transferSt) => {
+    const scan = (r, i, legs, prevDir, transferSt, allowFlipAtTransfer) => {
       for (let j = i + 1; j < r.list.length; j++) {
         const st = r.list[j].st;
         const dNow = dirOf(r.list, i, j);
-        // 乗り換え駅が調布以外の場合のみ、直前レグと逆向きへの乗り継ぎを弾く
-        if (transferSt && transferSt !== chofuSt && prevDir && dNow && dNow !== prevDir) continue;
+        const canFlip = !transferSt || transferSt === chofuSt || allowFlipAtTransfer;
+        if (!canFlip && prevDir && dNow && dNow !== prevDir) continue;
         const arr = r.list[j].arr;
         const path = [...legs, leg(r, i, j)];
         if (st === T) {
@@ -510,12 +511,19 @@ function findJourneys(trains, dias, o) {
           }
         } else if (hubMap.has(st) && (!best.has(st) || arr < best.get(st))) {
           best.set(st, arr);
-          frontier.push({ st, arr, legs: path, r, dir: dNow || prevDir });
+          frontier.push({
+            st,
+            arr,
+            legs: path,
+            r,
+            dir: dNow || prevDir,
+            atTerminus: j === r.list.length - 1,
+          });
         }
       }
     };
 
-    scan(r1, io, [], 0, null);
+    scan(r1, io, [], 0, null, false);
 
     for (let trip = 2; trip <= CONFIG.MAX_TRIPS && frontier.length; trip++) {
       const cur = frontier;
@@ -527,7 +535,7 @@ function findJourneys(trains, dias, o) {
           if (r === f.r) continue;
           const i = r.idx.get(f.st);
           if (i === undefined || i >= r.list.length - 1 || r.list[i].dep < f.arr + minT) continue;
-          scan(r, i, f.legs, f.dir, f.st);
+          scan(r, i, f.legs, f.dir, f.st, f.atTerminus);
         }
       }
     }
@@ -546,6 +554,7 @@ function findJourneys(trains, dias, o) {
   return all.filter((A) => !all.some((B) => B !== A && B.dep >= A.dep && B.arr <= A.arr &&
     (B.dep > A.dep || B.arr < A.arr || B.legs.length < A.legs.length)));
 }
+
 function journeyBoard(judge, limit) {
   const name = stationName(state.origin);
   const head = `<header><h2>${esc(name)}駅から${esc(CONFIG.STATION.name)}駅へ</h2>
