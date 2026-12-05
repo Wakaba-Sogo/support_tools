@@ -771,10 +771,10 @@
       ]
     },
     {
-      "id": "w-through10-61",
+      "id": "w-through10-61K",
       "kind": "through",
       "cars": 10,
-      "op": "61",
+      "op": "61K",
       "trains": [
         "2800",
         "4805",
@@ -792,10 +792,10 @@
       ]
     },
     {
-      "id": "w-through10-63",
+      "id": "w-through10-63K",
       "kind": "through",
       "cars": 10,
-      "op": "63",
+      "op": "63K",
       "trains": [
         "6701",
         "4700",
@@ -811,10 +811,10 @@
       ]
     },
     {
-      "id": "w-through10-65",
+      "id": "w-through10-65K",
       "kind": "through",
       "cars": 10,
-      "op": "65",
+      "op": "65K",
       "trains": [
         "6707",
         "4802",
@@ -833,10 +833,10 @@
       ]
     },
     {
-      "id": "w-through10-67",
+      "id": "w-through10-67K",
       "kind": "through",
       "cars": 10,
-      "op": "67",
+      "op": "67K",
       "trains": [
         "5700",
         "5703",
@@ -856,10 +856,10 @@
       ]
     },
     {
-      "id": "w-through10-69",
+      "id": "w-through10-69K",
       "kind": "through",
       "cars": 10,
-      "op": "69",
+      "op": "69K",
       "trains": [
         "4800",
         "5835",
@@ -874,10 +874,10 @@
       ]
     },
     {
-      "id": "w-through10-71",
+      "id": "w-through10-71K",
       "kind": "through",
       "cars": 10,
-      "op": "71",
+      "op": "71K",
       "trains": [
         "6715",
         "4810",
@@ -896,10 +896,10 @@
       ]
     },
     {
-      "id": "w-through10-73",
+      "id": "w-through10-73K",
       "kind": "through",
       "cars": 10,
-      "op": "73",
+      "op": "73K",
       "trains": [
         "6709",
         "4804",
@@ -921,10 +921,10 @@
       ]
     },
     {
-      "id": "w-through10-75",
+      "id": "w-through10-75K",
       "kind": "through",
       "cars": 10,
-      "op": "75",
+      "op": "75K",
       "trains": [
         "4806",
         "5845",
@@ -945,10 +945,10 @@
       ]
     },
     {
-      "id": "w-through10-77",
+      "id": "w-through10-77K",
       "kind": "through",
       "cars": 10,
-      "op": "77",
+      "op": "77K",
       "trains": [
         "6713",
         "4808",
@@ -963,10 +963,10 @@
       ]
     },
     {
-      "id": "w-through10-79",
+      "id": "w-through10-79K",
       "kind": "through",
       "cars": 10,
-      "op": "79",
+      "op": "79K",
       "trains": [
         "4814",
         "5861",
@@ -985,10 +985,10 @@
       ]
     },
     {
-      "id": "w-through10-81",
+      "id": "w-through10-81K",
       "kind": "through",
       "cars": 10,
-      "op": "81",
+      "op": "81K",
       "trains": [
         "5809",
         "5808",
@@ -1007,10 +1007,10 @@
       ]
     },
     {
-      "id": "w-through10-83",
+      "id": "w-through10-83K",
       "kind": "through",
       "cars": 10,
-      "op": "83",
+      "op": "83K",
       "trains": [
         "4813",
         "2806",
@@ -1033,10 +1033,10 @@
       ]
     },
     {
-      "id": "w-through10-85",
+      "id": "w-through10-85K",
       "kind": "through",
       "cars": 10,
-      "op": "85",
+      "op": "85K",
       "trains": [
         "5100",
         "5847",
@@ -1054,10 +1054,10 @@
       ]
     },
     {
-      "id": "w-through10-87",
+      "id": "w-through10-87K",
       "kind": "through",
       "cars": 10,
-      "op": "87",
+      "op": "87K",
       "trains": [
         "6005",
         "6004",
@@ -1080,10 +1080,10 @@
       ]
     },
     {
-      "id": "w-through10-89",
+      "id": "w-through10-89K",
       "kind": "through",
       "cars": 10,
-      "op": "89",
+      "op": "89K",
       "trains": [
         "5206",
         "5841",
@@ -1100,10 +1100,10 @@
       ]
     },
     {
-      "id": "w-through10-91",
+      "id": "w-through10-91K",
       "kind": "through",
       "cars": 10,
-      "op": "91",
+      "op": "91K",
       "trains": [
         "6117",
         "5108",
@@ -2665,10 +2665,10 @@
       ]
     },
     {
-      "id": "h-through10-61",
+      "id": "h-through10-61K",
       "kind": "through",
       "cars": 10,
-      "op": "61",
+      "op": "61K",
       "trains": [
         "2800",
         "5815",
@@ -2682,10 +2682,10 @@
       ]
     },
     {
-      "id": "h-through10-63",
+      "id": "h-through10-63K",
       "kind": "through",
       "cars": 10,
-      "op": "63",
+      "op": "63K",
       "trains": [
         "6701",
         "4700",
@@ -2702,10 +2702,10 @@
       ]
     },
     {
-      "id": "h-through10-65",
+      "id": "h-through10-65K",
       "kind": "through",
       "cars": 10,
-      "op": "65",
+      "op": "65K",
       "trains": [
         "5700",
         "2701",
@@ -2724,10 +2724,10 @@
       ]
     },
     {
-      "id": "h-through10-67",
+      "id": "h-through10-67K",
       "kind": "through",
       "cars": 10,
-      "op": "67",
+      "op": "67K",
       "trains": [
         "4706",
         "4705",
@@ -2742,10 +2742,10 @@
       ]
     },
     {
-      "id": "h-through10-69",
+      "id": "h-through10-69K",
       "kind": "through",
       "cars": 10,
-      "op": "69",
+      "op": "69K",
       "trains": [
         "6709",
         "2700",
@@ -2761,10 +2761,10 @@
       ]
     },
     {
-      "id": "h-through10-71",
+      "id": "h-through10-71K",
       "kind": "through",
       "cars": 10,
-      "op": "71",
+      "op": "71K",
       "trains": [
         "5704",
         "4805",
@@ -2782,10 +2782,10 @@
       ]
     },
     {
-      "id": "h-through10-73",
+      "id": "h-through10-73K",
       "kind": "through",
       "cars": 10,
-      "op": "73",
+      "op": "73K",
       "trains": [
         "6713",
         "4800",
@@ -2802,10 +2802,10 @@
       ]
     },
     {
-      "id": "h-through10-75",
+      "id": "h-through10-75K",
       "kind": "through",
       "cars": 10,
-      "op": "75",
+      "op": "75K",
       "trains": [
         "5706",
         "1803",
@@ -2824,10 +2824,10 @@
       ]
     },
     {
-      "id": "h-through10-77",
+      "id": "h-through10-77K",
       "kind": "through",
       "cars": 10,
-      "op": "77",
+      "op": "77K",
       "trains": [
         "6717",
         "4802",
@@ -2841,10 +2841,10 @@
       ]
     },
     {
-      "id": "h-through10-79",
+      "id": "h-through10-79K",
       "kind": "through",
       "cars": 10,
-      "op": "79",
+      "op": "79K",
       "trains": [
         "1800",
         "2811",
@@ -2855,10 +2855,10 @@
       ]
     },
     {
-      "id": "h-through10-81",
+      "id": "h-through10-81K",
       "kind": "through",
       "cars": 10,
-      "op": "81",
+      "op": "81K",
       "trains": [
         "6719",
         "2814",
@@ -2870,10 +2870,10 @@
       ]
     },
     {
-      "id": "h-through10-83",
+      "id": "h-through10-83K",
       "kind": "through",
       "cars": 10,
-      "op": "83",
+      "op": "83K",
       "trains": [
         "1804",
         "2833",
@@ -2887,10 +2887,10 @@
       ]
     },
     {
-      "id": "h-through10-85",
+      "id": "h-through10-85K",
       "kind": "through",
       "cars": 10,
-      "op": "85",
+      "op": "85K",
       "trains": [
         "1806",
         "5855",
@@ -2902,10 +2902,10 @@
       ]
     },
     {
-      "id": "h-through10-87",
+      "id": "h-through10-87K",
       "kind": "through",
       "cars": 10,
-      "op": "87",
+      "op": "87K",
       "trains": [
         "1801",
         "1802",
@@ -2932,10 +2932,10 @@
       ]
     },
     {
-      "id": "h-through10-89",
+      "id": "h-through10-89K",
       "kind": "through",
       "cars": 10,
-      "op": "89",
+      "op": "89K",
       "trains": [
         "5823",
         "4808",
@@ -2953,10 +2953,10 @@
       ]
     },
     {
-      "id": "h-through10-91",
+      "id": "h-through10-91K",
       "kind": "through",
       "cars": 10,
-      "op": "91",
+      "op": "91K",
       "trains": [
         "5202",
         "4701",
@@ -2975,10 +2975,10 @@
       ]
     },
     {
-      "id": "h-through10-93",
+      "id": "h-through10-93K",
       "kind": "through",
       "cars": 10,
-      "op": "93",
+      "op": "93K",
       "trains": [
         "0004",
         "4703",
@@ -2992,10 +2992,10 @@
       ]
     },
     {
-      "id": "h-through10-95",
+      "id": "h-through10-95K",
       "kind": "through",
       "cars": 10,
-      "op": "95",
+      "op": "95K",
       "trains": [
         "6601",
         "0012",
@@ -3011,10 +3011,10 @@
       ]
     },
     {
-      "id": "h-through10-97",
+      "id": "h-through10-97K",
       "kind": "through",
       "cars": 10,
-      "op": "97",
+      "op": "97K",
       "trains": [
         "6113",
         "5112",
