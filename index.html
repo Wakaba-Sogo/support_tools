@@ -544,16 +544,19 @@ function findJourneys(trains, dias, o) {
           if (!goal || arr < goal.arr || (arr === goal.arr && path.length < goal.legs.length)) {
             goal = { arr, legs: path };
           }
-        } else if (hubMap.has(st) && (!best.has(st) || arr < best.get(st))) {
-          best.set(st, arr);
-          frontier.push({
-            st,
-            arr,
-            legs: path,
-            r,
-            dir: dNow || prevDir,
-            atTerminus: j === r.list.length - 1,
-          });
+        } else if (hubMap.has(st)) {
+          const isEndHere = j === r.list.length - 1;
+          if (!best.has(st) || arr < best.get(st) || isEndHere) {
+            if (!best.has(st) || arr < best.get(st)) best.set(st, arr);
+            frontier.push({
+              st,
+              arr,
+              legs: path,
+              r,
+              dir: dNow || prevDir,
+              atTerminus: isEndHere,
+            });
+          }
         }
       }
     };
