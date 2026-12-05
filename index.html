@@ -489,6 +489,7 @@ const depT = (s) => parseHM(s.ht || s.tt); // 出る時刻
 function findJourneys(trains, dias, o) {
   const T = CONFIG.STATION.st, now = nowSec();
   const hubMap = new Map(hubList().filter((h) => h.st !== o && h.st !== T).map((h) => [h.st, h]));
+  console.log("hubMap keys:", [...hubMap.keys()], "sample r1 stops:", recs.find((r) => r.idx.get(o) !== undefined)?.list.map((x) => x.st));
   const chofuHub = hubList().find((h) => h.name === "調布");
   const chofuSt = chofuHub ? chofuHub.st : null;
 
