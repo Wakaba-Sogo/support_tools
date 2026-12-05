@@ -345,7 +345,39 @@ async function predictFromUnyouAndDia(running, dias) {
       });
     }
   }
-  
+
+// 3) 位置情報にも運用連鎖にもまだ出ていない「実在の運用列車」を、時刻表の現在時刻付近の時刻から補完する
+  const candidateOpIds = [...new Set(allOpTrains)].filter((id) => !live.has(baseId(id)) && !out.has(id));
+  if (candidateOpIds.length) {
+    const dd = await getDias(candidateOpIds);
+    for (const id of candidateOpIds) {
+      const st = dd.get(id);
+      if (!st || !st.length) continue;
+      const validStops = st.filter((s) => s.pa === "1");
+      if (!validStops.length) continue;
+      const nearNow = validStops.some((s) => {
+        const t = depT(s) ?? arrT(s);
+        return t != null && t >= nowS - 5 * 60 && t <= nowS + 90 * 60;
+      });
+      if (!nearNow) continue;
+      const last = validStops[validStops.length - 1];
+      out.set(id, {
+        tr: id, // 実際の列車番号をそのまま使う
+        dl: "0",
+        predicted: true,
+        line: "?",
+        ki: "",
+        sy: TYPE_BY_HEAD[id[0]] || "6",
+        sy_tr: TYPE_BY_HEAD[id[0]] || "6",
+        ik: "",
+        ik_tr: "",
+        destName: THROUGH_TOEI.test(last.sn) ? TOEI_THROUGH_LABEL : last.sn,
+        posId: "",
+        atStation: false,
+      });
+    }
+  }
+        
   return [...out.values()];
 }
 // 若葉台の前の停車駅から、向き(1=下り・橋本方面 / 0=上り・新宿方面)を決める
