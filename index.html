@@ -513,6 +513,7 @@ function findJourneys(trains, dias, o) {
   };
 
   const found = [];
+  console.log("origin:", o, "recs count:", recs.length, "r1 hits:", recs.filter((r) => r.idx.get(o) !== undefined).length);
   for (const r1 of recs) {
     const io = r1.idx.get(o);
     if (io === undefined || io >= r1.list.length - 1 || r1.list[io].dep - now <= -30) continue;
