@@ -3,7 +3,7 @@
 
 const UPSTREAM = "https://i.opentidkeio.jp";
 const ALLOWED_ORIGINS = [
-  "https://wakaba-sogo.github.io/", // ← GitHub PagesのURLに書き換える
+  "https://wakaba-sogo.github.io", // ← GitHub PagesのURLに書き換える
   "http://localhost:8000",              // ← ローカル確認用
 ];
 const TTL = { traffic: 20, config: 3600, dia: 1800 }; // 秒
