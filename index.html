@@ -567,6 +567,7 @@ function findJourneys(trains, dias, o) {
       const cur = frontier;
       frontier = [];
       for (const f of cur) {
+        console.log("frontier hub:", f.st, "arr:", f.arr, "atTerminus:", f.atTerminus, "legs:", f.legs.map((x) => x.t.tr));
         if (f.arr !== best.get(f.st)) continue;
         const minT = hubMap.get(f.st).min * 60;
         for (const r of recs) {
