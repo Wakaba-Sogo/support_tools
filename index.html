@@ -488,6 +488,7 @@ function hubList() {
     out.push({ st, name, min: CONFIG.HUBS[name] });
   }
   return out;
+  console.log("pos_list sasazuka:", state.cfg.pos_list.filter((p) => p.name && p.name.includes("笹塚")));
 }
 const stationName = (st) => (state.cfg && state.cfg.pos["E" + st.padStart(3, "0")]) || st;
 const stopOf = (stops, st) => (stops ? stops.find((s) => s.st === st && s.pa === "1") : null);
