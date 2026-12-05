@@ -474,9 +474,20 @@ function arrivalBoards(judge, limit) {
 const normName = (n) => String(n).replace(/駅$/, "");
 // 乗り換えに使う駅の一覧([{st, name}])。駅名から駅番号を引く
 function hubList() {
-  return state.cfg.pos_list
-    .filter((p) => p.kind === "駅" && /^E0\d\d$/.test(p.ID) && normName(p.name) in CONFIG.HUBS)
-    .map((p) => ({ st: String(parseInt(p.ID.slice(1), 10)), name: normName(p.name), min: CONFIG.HUBS[normName(p.name)] }));
+  const seen = new Set();
+  const out = [];
+  for (const p of state.cfg.pos_list) {
+    if (p.kind !== "駅") continue;
+    const name = normName(p.name);
+    if (!(name in CONFIG.HUBS)) continue;
+    const m = /^E0*(\d+)$/.exec(p.ID || "");
+    if (!m) continue;
+    const st = m[1];
+    if (seen.has(st)) continue;
+    seen.add(st);
+    out.push({ st, name, min: CONFIG.HUBS[name] });
+  }
+  return out;
 }
 const stationName = (st) => (state.cfg && state.cfg.pos["E" + st.padStart(3, "0")]) || st;
 const stopOf = (stops, st) => (stops ? stops.find((s) => s.st === st && s.pa === "1") : null);
