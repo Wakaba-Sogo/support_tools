@@ -258,39 +258,93 @@ function typeCls(t, sy) {
 }
 const TYPE_BY_HEAD = { "0": "1", "1": "2", "2": "3", "4": "5", "5": "6", "6": "6", "7": "9" }; // 列車番号の先頭の数字から、種別を推定
 // 位置情報にまだ出ていない折り返し列車を、運用表から探す。前の列車の終点から出て、時刻がつながるものだけを採用する。
-async function predictSuccessors(running, dias) {
+async function predictFromUnyouAndDia(running, dias) {
   if (!state.unyou) return [];
   const next = state.unyou[dayType()];
   const live = new Set(running.map((t) => baseId(t.tr)));
   const nowS = nowSec();
   const out = new Map();
-  let frontier = running.filter((t) => dias.get(t.tr)).map((t) => ({ tr: t.tr, dl: parseInt(t.dl, 10) || 0, stops: dias.get(t.tr) }));
+
+  // 1) 走行中/取得済み時刻表から、運用表をたどって折り返し列車を先読み
+  let frontier = running
+    .filter((t) => dias.get(t.tr))
+    .map((t) => ({ tr: t.tr, dl: parseInt(t.dl, 10) || 0, stops: dias.get(t.tr) }));
+
   for (let hop = 0; hop < 4 && frontier.length; hop++) {
     const cands = [];
     for (const f of frontier) {
-      // 同じ番号を2回使う列車(末尾A)もあるので、Aあり・なしの両方から次の列車を探す(時刻がつながらないものは下で除く)
       const keys = new Set([f.tr, baseId(f.tr), baseId(f.tr) + "A"]);
-      for (const k of keys) for (const nx of next.get(k) || []) if (!live.has(baseId(nx))) cands.push({ from: f, s: nx });
+      for (const k of keys) {
+        for (const nx of next.get(k) || []) {
+          if (!live.has(baseId(nx))) cands.push({ from: f, s: nx });
+        }
+      }
     }
     const dd = await getDias(cands.map((c) => c.s));
     frontier = [];
     for (const c of cands) {
       const st = dd.get(c.s);
       if (!st || !st.length || out.has(c.s)) continue;
-      const lastX = c.from.stops[c.from.stops.length - 1], first = st[0];
-      if (lastX.st !== first.st) continue; // 前の列車の終点から出ていない
+      const lastX = c.from.stops[c.from.stops.length - 1];
+      const first = st[0];
+      if (lastX.st !== first.st) continue;
       const arrX = arrT(lastX), depS = depT(first);
       if (arrX == null || depS == null) continue;
       const gap = depS - arrX;
-      if (gap < 60 || gap > 90 * 60) continue; // 折り返しは、到着の1分後〜90分後に出るものだけ
-      if (depS > nowS + 120 * 60) continue; // 2時間より先に出る列車は、探しても使わない
-      const dl = Math.max(0, Math.round(c.from.dl - Math.max(0, gap / 60 - 4))); // 遅れは、折り返しの余裕分だけ減らして引き継ぐ
+      if (gap < 60 || gap > 90 * 60) continue;
+      if (depS > nowS + 120 * 60) continue;
+      const dl = Math.max(0, Math.round(c.from.dl - Math.max(0, gap / 60 - 4)));
       const last = st[st.length - 1];
-      const t = { tr: c.s, dl: String(dl), predicted: true, line: "?", ki: "", sy: TYPE_BY_HEAD[c.s[0]] || "6", sy_tr: TYPE_BY_HEAD[c.s[0]] || "6", ik: "", ik_tr: "", destName: THROUGH_TOEI.test(last.sn) ? TOEI_THROUGH_LABEL : last.sn, posId: "", atStation: false };
-      out.set(c.s, t);
+      out.set(c.s, {
+        tr: c.s,
+        dl: String(dl),
+        predicted: true,
+        line: "?",
+        ki: "",
+        sy: TYPE_BY_HEAD[c.s[0]] || "6",
+        sy_tr: TYPE_BY_HEAD[c.s[0]] || "6",
+        ik: "",
+        ik_tr: "",
+        destName: THROUGH_TOEI.test(last.sn) ? TOEI_THROUGH_LABEL : last.sn,
+        posId: "",
+        atStation: false,
+      });
       frontier.push({ tr: c.s, dl, stops: st });
     }
   }
+
+  // 2) 都営線内走行中・直通待ちなど、running 連鎖で拾えない運用列車を京王線内発車時刻から補完
+  const allOpTrains = [...next.values()].flat();
+  const extraIds = [...new Set(allOpTrains)].filter((id) => !live.has(baseId(id)) && !out.has(id));
+  if (extraIds.length) {
+    const dd = await getDias(extraIds);
+    for (const id of extraIds) {
+      const st = dd.get(id);
+      if (!st || !st.length) continue;
+      const validStops = st.filter((s) => s.pa === "1");
+      if (!validStops.length) continue;
+      const firstDep = depT(validStops[0]);
+      const lastArr = arrT(validStops[validStops.length - 1]);
+      if (firstDep == null || lastArr == null) continue;
+      if (firstDep < nowS - 5 * 60 || firstDep > nowS + 120 * 60) continue;
+      const last = validStops[validStops.length - 1];
+      out.set(id, {
+        tr: id,
+        dl: "0",
+        predicted: true,
+        line: "?",
+        ki: "",
+        sy: TYPE_BY_HEAD[id[0]] || "6",
+        sy_tr: TYPE_BY_HEAD[id[0]] || "6",
+        ik: "",
+        ik_tr: "",
+        destName: THROUGH_TOEI.test(last.sn) ? TOEI_THROUGH_LABEL : last.sn,
+        posId: "",
+        atStation: false,
+      });
+    }
+  }
+
   return [...out.values()];
 }
 // 若葉台の前の停車駅から、向き(1=下り・橋本方面 / 0=上り・新宿方面)を決める
@@ -318,7 +372,7 @@ async function refresh() {
     const running = flatten(traffic).filter((t) => t.line !== "I"); // 井の頭線は対象外
     await loadUnyou();
     const dias = await getDias(running.map((t) => t.tr));
-    const predicted = await predictSuccessors(running, dias);
+    const predicted = await predictFromUnyouAndDia(running, dias);
     if (origin !== state.origin) return; // 取得中に駅が切り替えられた
     for (const t of predicted) dias.set(t.tr, diaCache.get(t.tr) ? diaCache.get(t.tr).stops : null);
     const candidates = [...running, ...predicted];
@@ -402,7 +456,9 @@ const depT = (s) => parseHM(s.ht || s.tt); // 出る時刻
 function findJourneys(trains, dias, o) {
   const T = CONFIG.STATION.st, now = nowSec();
   const hubMap = new Map(hubList().filter((h) => h.st !== o && h.st !== T).map((h) => [h.st, h]));
-  // 列車ごとに、停車駅と(遅れを足した)時刻をまとめておく
+  const chofuHub = hubList().find((h) => h.name === "調布");
+  const chofuSt = chofuHub ? chofuHub.st : null;
+
   const recs = [];
   for (const t of trains) {
     const stops = dias.get(t.tr);
@@ -416,43 +472,81 @@ function findJourneys(trains, dias, o) {
     }
     recs.push({ t, list, idx });
   }
+
+  // i番目からj番目へ進む区間の向きを判定(1=下り系/駅番号増、-1=上り系/駅番号減、0=不明)
+  const dirOf = (list, i, j) => {
+    const a = parseInt(list[i].st, 10), b = parseInt(list[j].st, 10);
+    if (Number.isNaN(a) || Number.isNaN(b) || a === b) return 0;
+    return b > a ? 1 : -1;
+  };
+
   const found = [];
   for (const r1 of recs) {
     const io = r1.idx.get(o);
-    if (io === undefined || r1.list[io].dep - now <= -30) continue;
-    const leg = (r, i, j, hubSt) => ({ t: r.t, dep: r.list[i].dep, arr: r.list[j].arr, toName: stationName(r.list[j].st) });
+    if (io === undefined || io >= r1.list.length - 1 || r1.list[io].dep - now <= -30) continue;
+
+    const leg = (r, i, j) => ({
+      t: r.t,
+      dep: r.list[i].dep,
+      arr: r.list[j].arr,
+      toName: stationName(r.list[j].st),
+      dir: dirOf(r.list, i, j),
+    });
+
     let goal = null;
-    const best = new Map();   // 乗り換え駅 -> 見つかった一番早い到着時刻
+    const best = new Map();
     let frontier = [];
-    const scan = (r, i, legs) => {
+
+    const scan = (r, i, legs, prevDir) => {
       for (let j = i + 1; j < r.list.length; j++) {
-        const st = r.list[j].st, arr = r.list[j].arr, path = [...legs, leg(r, i, j)];
-        if (st === T) { if (!goal || arr < goal.arr || (arr === goal.arr && path.length < goal.legs.length)) goal = { arr, legs: path }; }
-        else if (hubMap.has(st) && (!best.has(st) || arr < best.get(st))) { best.set(st, arr); frontier.push({ st, arr, legs: path, r }); }
+        const st = r.list[j].st;
+        const dNow = dirOf(r.list, i, j);
+        // 調布以外の乗り換え駅では、直前レグと逆向きへの乗り継ぎを弾く
+        if (prevDir && dNow && dNow !== prevDir && st !== chofuSt) continue;
+        const arr = r.list[j].arr;
+        const path = [...legs, leg(r, i, j)];
+        if (st === T) {
+          if (!goal || arr < goal.arr || (arr === goal.arr && path.length < goal.legs.length)) {
+            goal = { arr, legs: path };
+          }
+        } else if (hubMap.has(st) && (!best.has(st) || arr < best.get(st))) {
+          best.set(st, arr);
+          frontier.push({ st, arr, legs: path, r, dir: dNow || prevDir });
+        }
       }
     };
-    scan(r1, io, []);
+
+    scan(r1, io, [], 0);
+
     for (let trip = 2; trip <= CONFIG.MAX_TRIPS && frontier.length; trip++) {
-      const cur = frontier; frontier = [];
+      const cur = frontier;
+      frontier = [];
       for (const f of cur) {
-        if (f.arr !== best.get(f.st)) continue; // もっと早い到着が見つかっているもの
+        if (f.arr !== best.get(f.st)) continue;
         const minT = hubMap.get(f.st).min * 60;
         for (const r of recs) {
           if (r === f.r) continue;
           const i = r.idx.get(f.st);
-          if (i === undefined || r.list[i].dep < f.arr + minT) continue;
-          scan(r, i, f.legs);
+          if (i === undefined || i >= r.list.length - 1 || r.list[i].dep < f.arr + minT) continue;
+          scan(r, i, f.legs, f.dir);
         }
       }
     }
-    if (goal) found.push({ kind: goal.legs.length === 1 ? "direct" : "transfer", legs: goal.legs, dep: goal.legs[0].dep, arr: goal.arr });
+
+    if (goal) {
+      found.push({
+        kind: goal.legs.length === 1 ? "direct" : "transfer",
+        legs: goal.legs,
+        dep: goal.legs[0].dep,
+        arr: goal.arr,
+      });
+    }
   }
+
   const all = found.filter((j) => j.dep - now > -30);
-  // あとに出て、先に着く(または同じ)別の選択肢があるものは出さない(同じ条件なら乗り換えの少ない方を残す)
   return all.filter((A) => !all.some((B) => B !== A && B.dep >= A.dep && B.arr <= A.arr &&
     (B.dep > A.dep || B.arr < A.arr || B.legs.length < A.legs.length)));
 }
-
 function journeyBoard(judge, limit) {
   const name = stationName(state.origin);
   const head = `<header><h2>${esc(name)}駅から${esc(CONFIG.STATION.name)}駅へ</h2>
