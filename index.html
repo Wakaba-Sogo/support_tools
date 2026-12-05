@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>若葉台駅 登校ナビ</title>
+<title>通学支援ツール(仮)</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap" rel="stylesheet">
@@ -92,7 +92,9 @@ const CONFIG = {
   },
   WALK_MIN: 10,   // 駅から校門までの徒歩(分)
   BUFFER_MIN: 3,  // 靴の履き替え・教室移動の余裕(分)
-  REFRESH_MS: 20000,
+  REFRESH_MS: 20000,                 // 通常の更新間隔
+  NIGHT_REFRESH_MS: 5 * 60 * 1000,   // 運行のない深夜(1:00〜4:30)の更新間隔
+  IDLE_STOP_MS: 10 * 60 * 1000,      // 操作がこの時間なければ自動更新を止める
   PATTERNS: [
     { id: "g12", label: "1・2年生(8:25まで)", deadline: "8:25" },
     { id: "g3a", label: "3年生・1限から(8:40まで)", deadline: "8:40" },
@@ -176,7 +178,7 @@ function dataAgeSec(traffic) {
 }
 
 /* ===== 状態と表示 ===== */
-const state = { pattern: store.get("pattern", "g12"), cfg: null, trains: [], ageSec: null, failed: false, fetchedAt: null };
+const state = { pattern: store.get("pattern", "g12"), cfg: null, trains: [], ageSec: null, failed: false, fails: 0, paused: false, fetchedAt: null };
 
 async function refresh() {
   try {
@@ -202,8 +204,10 @@ async function refresh() {
     state.ageSec = dataAgeSec(traffic);
     state.fetchedAt = new Date();
     state.failed = false;
+    state.fails = 0;
   } catch {
     state.failed = true;
+    state.fails++;
   }
   render();
 }
@@ -219,6 +223,7 @@ function render() {
 
   let notice = "";
   if (state.failed) notice = "列車情報を取得できませんでした。電波のよい場所で、少し待ってからもう一度開いてください。";
+  else if (state.paused) notice = "しばらく操作がなかったため、自動更新を止めています。画面をタップすると再開します。";
   else if (state.ageSec !== null && state.ageSec > 180) notice = `位置情報が${Math.round(state.ageSec / 60)}分前から更新されていません。京王電鉄の公式情報も確認してください。`;
   $("#notice").innerHTML = notice ? `<p class="notice" role="status">${esc(notice)}</p>` : "";
 
@@ -232,7 +237,7 @@ function render() {
 
   if (state.fetchedAt) {
     const f = state.fetchedAt;
-    $("#updated").textContent = `最終更新 ${pad(f.getHours())}:${pad(f.getMinutes())}:${pad(f.getSeconds())}(${CONFIG.REFRESH_MS / 1000}秒ごとに自動更新)`;
+    $("#updated").textContent = `最終更新 ${pad(f.getHours())}:${pad(f.getMinutes())}:${pad(f.getSeconds())}(自動で更新します)`;
   }
   tick();
 }
@@ -264,6 +269,39 @@ function tick() {
   });
 }
 
+/* ===== 自動更新(通信量を抑える) =====
+   ・画面が隠れている間は更新しない(見えたらすぐ更新する)
+   ・操作が10分ないと止める(タップで再開)
+   ・深夜は間隔を長くする、通信に失敗したら間隔をのばす */
+let timer = null;
+let lastActive = Date.now();
+
+function nextDelay() {
+  if (state.fails > 0) return Math.min(CONFIG.REFRESH_MS * 2 ** state.fails, 2 * 60 * 1000);
+  const s = nowSec();
+  return s >= 25 * 3600 || s < 4.5 * 3600 ? CONFIG.NIGHT_REFRESH_MS : CONFIG.REFRESH_MS;
+}
+let gen = 0; // 更新の流れが二重にならないようにする番号
+async function loop() {
+  const mine = ++gen;
+  clearTimeout(timer);
+  if (document.hidden) return; // 画面が見えるようになったときに再開する
+  if (Date.now() - lastActive > CONFIG.IDLE_STOP_MS) { state.paused = true; render(); return; }
+  await refresh();
+  if (mine === gen) timer = setTimeout(loop, nextDelay());
+}
+function resume() {
+  lastActive = Date.now();
+  if (state.paused) { state.paused = false; render(); }
+  loop();
+}
+["pointerdown", "keydown", "scroll"].forEach((ev) =>
+  window.addEventListener(ev, () => {
+    lastActive = Date.now();
+    if (state.paused) resume();
+  }, { passive: true }));
+document.addEventListener("visibilitychange", () => { if (!document.hidden) resume(); });
+
 /* ===== 起動 ===== */
 const select = $("#pattern");
 select.innerHTML = CONFIG.PATTERNS.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join("");
@@ -271,10 +309,8 @@ select.value = CONFIG.PATTERNS.some((p) => p.id === state.pattern) ? state.patte
 select.addEventListener("change", () => { state.pattern = select.value; store.set("pattern", state.pattern); render(); });
 
 render();
-refresh();
-setInterval(refresh, CONFIG.REFRESH_MS);
+loop();
 setInterval(tick, 1000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 </script>
 </body>
 </html>
