@@ -397,6 +397,7 @@ async function refresh() {
         ik: Object.fromEntries(c.ikisaki.map((i) => [i.code, i.name])),
         sy: Object.fromEntries(c.syasyu.map((s) => [s.code, s])),
       };
+      console.log("set cfg len:", c.pos.length, "first:", c.pos[0], "has sasazuka:", c.pos.some((p) => String(p.name).includes("笹塚")));
       buildOriginSelect();
     }
     const traffic = await api("/api/traffic");
@@ -499,6 +500,7 @@ const depT = (s) => parseHM(s.ht || s.tt); // 出る時刻
 // 直通と、乗り換え駅での乗り継ぎ(最大 MAX_TRIPS 本)を探す。遅れ分は、位置情報の遅れをそのまま足す。
 // 乗る駅で最初に乗る列車ごとに、乗り換え駅を経由して若葉台へ一番早く着く行き方を探す。
 function findJourneys(trains, dias, o) {
+  console.log("findJourneys cfg len:", state.cfg?.pos_list?.length, "first:", state.cfg?.pos_list?.[0], "has sasazuka:", state.cfg?.pos_list?.some((p) => String(p.name).includes("笹塚")));
   const T = CONFIG.STATION.st, now = nowSec();
   const hubMap = new Map(hubList().filter((h) => h.st !== o && h.st !== T).map((h) => [h.st, h]));
   const chofuHub = hubList().find((h) => h.name === "調布");
