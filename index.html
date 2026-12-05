@@ -502,6 +502,7 @@ function findJourneys(trains, dias, o) {
   const hubMap = new Map(hubList().filter((h) => h.st !== o && h.st !== T).map((h) => [h.st, h]));
   const chofuHub = hubList().find((h) => h.name === "調布");
   const chofuSt = chofuHub ? chofuHub.st : null;
+  console.log("hubList raw:", hubList());
 
   const recs = [];
   for (const t of trains) {
