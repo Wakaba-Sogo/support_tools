@@ -313,7 +313,7 @@ async function predictFromUnyouAndDia(running, dias) {
     }
   }
 
-  // 2) 都営線内走行中・直通待ちなど、running 連鎖で拾えない運用列車を京王線内発車時刻から補完
+// 2) 都営線内走行中・直通待ちなど、running 連鎖で拾えない運用列車を京王線内時刻から補完
   const allOpTrains = [...next.values()].flat();
   const extraIds = [...new Set(allOpTrains)].filter((id) => !live.has(baseId(id)) && !out.has(id));
   if (extraIds.length) {
@@ -323,10 +323,11 @@ async function predictFromUnyouAndDia(running, dias) {
       if (!st || !st.length) continue;
       const validStops = st.filter((s) => s.pa === "1");
       if (!validStops.length) continue;
-      const firstDep = depT(validStops[0]);
-      const lastArr = arrT(validStops[validStops.length - 1]);
-      if (firstDep == null || lastArr == null) continue;
-      if (firstDep < nowS - 5 * 60 || firstDep > nowS + 120 * 60) continue;
+      const hasUpcomingStop = validStops.some((s) => {
+        const t = depT(s) ?? arrT(s);
+        return t != null && t >= nowS - 5 * 60 && t <= nowS + 120 * 60;
+      });
+      if (!hasUpcomingStop) continue;
       const last = validStops[validStops.length - 1];
       out.set(id, {
         tr: id,
@@ -344,7 +345,7 @@ async function predictFromUnyouAndDia(running, dias) {
       });
     }
   }
-
+  
   return [...out.values()];
 }
 // 若葉台の前の停車駅から、向き(1=下り・橋本方面 / 0=上り・新宿方面)を決める
