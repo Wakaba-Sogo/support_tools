@@ -397,6 +397,7 @@ async function refresh() {
         ik: Object.fromEntries(c.ikisaki.map((i) => [i.code, i.name])),
         sy: Object.fromEntries(c.syasyu.map((s) => [s.code, s])),
       };
+      console.log("c.pos names:", c.pos.filter((p) => p.kind === "駅").map((p) => `${p.ID}:${p.name}`));
       console.log("set cfg len:", c.pos.length, "first:", c.pos[0], "has sasazuka:", c.pos.some((p) => String(p.name).includes("笹塚")));
       buildOriginSelect();
     }
