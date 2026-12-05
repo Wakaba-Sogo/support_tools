@@ -85,7 +85,7 @@ footer{font-size:12px; color:var(--sub); margin-top:24px}
   <footer>
     <p id="updated">更新を待っています…</p>
     <p>学校の探究活動で作られた非公式ツールです。京王電鉄とは関係ありません。運行の最新情報は、京王電鉄の公式サイトやアプリで確認してください。</p>
-    <p>折り返し列車の予測には、運用表(作者: @Toei_Shinjuku19、えれサイト)の情報を、許可を得て利用しています。運用表は公式のものではなく、誤りを含む場合があります。運用表の内容を、京王電鉄などに問い合わせることはお控えください。</p>
+    <p>折り返し列車の予測に用いる運用表は公式のものではなく、誤りを含む場合があります。運用表の内容を、京王電鉄などに問い合わせることはお控えください。</p>
   </footer>
 </main>
 
@@ -105,8 +105,11 @@ const CONFIG = {
   },
   WALK_MIN: 10,   // 駅から校門までの徒歩(分)
   BUFFER_MIN: 3,  // 靴の履き替え・教室移動の余裕(分)
-  HUB: { st: "16", name: "調布" }, // 乗り換えに使う駅(京王線⇔相模原線)
-  TRANSFER_MIN: 3, // 乗り換えに最低限必要な時間(分)
+  // 乗り換えに使う駅(駅名で指定。別路線の合流や、優等種別との待ち合わせがある駅)
+  // 値は乗り換えに見込む最小時間(分)。調布(上り→下り)は3分、ほかは対面乗り換えなので0分
+  HUBS: { "笹塚": 0, "桜上水": 0, "つつじヶ丘": 0, "調布": 3, "府中": 0, "高幡不動": 0, "北野": 0, "京王多摩センター": 0 },
+  // 対象外にする駅(乗る駅のメニューにも出さない)
+  EXCLUDED_NAMES: ["府中競馬正門前", "多摩動物公園"],
   UNYOU_URL: "data/unyou.json", // 列車運用(どの列車が次にどの列車になるか)
   HOLIDAYS_URL: "https://holidays-jp.github.io/api/v1/date.json", // 祝日の一覧(取得できなければ土日のみ休日扱い)
   REFRESH_MS: 20000,                 // 通常の更新間隔
@@ -371,33 +374,47 @@ function arrivalBoards(judge, limit) {
 }
 
 /* ===== 他の駅から来るときの列車探し ===== */
+const normName = (n) => String(n).replace(/駅$/, "");
+// 乗り換えに使う駅の一覧([{st, name}])。駅名から駅番号を引く
+function hubList() {
+  return state.cfg.pos_list
+    .filter((p) => p.kind === "駅" && /^E0\d\d$/.test(p.ID) && normName(p.name) in CONFIG.HUBS)
+    .map((p) => ({ st: String(parseInt(p.ID.slice(1), 10)), name: normName(p.name), min: CONFIG.HUBS[normName(p.name)] }));
+}
 const stationName = (st) => (state.cfg && state.cfg.pos["E" + st.padStart(3, "0")]) || st;
 const stopOf = (stops, st) => (stops ? stops.find((s) => s.st === st && s.pa === "1") : null);
 const idxOf = (stops, st) => stops.findIndex((s) => s.st === st && s.pa === "1");
 const arrT = (s) => parseHM(s.tt || s.ht); // 着く時刻
 const depT = (s) => parseHM(s.ht || s.tt); // 出る時刻
 
-// 直通と、乗り換え駅(調布)での乗り換えを探す。遅れ分は、位置情報の遅れをそのまま足す。
+// 直通と、乗り換え駅での1回乗り換えを探す。遅れ分は、位置情報の遅れをそのまま足す。
 function findJourneys(trains, dias, o) {
-  const T = CONFIG.STATION.st, H = CONFIG.HUB.st, now = nowSec();
+  const T = CONFIG.STATION.st, now = nowSec();
+  const hubs = hubList().filter((h) => h.st !== o && h.st !== T);
   const direct = [], leg1 = [], leg2 = [];
   for (const t of trains) {
     const stops = dias.get(t.tr);
     if (!stops) continue;
     const d = (parseInt(t.dl, 10) || 0) * 60;
-    const io = idxOf(stops, o), iT = idxOf(stops, T), iH = idxOf(stops, H);
-    if (io >= 0 && iT > io) direct.push({ kind: "direct", t, dep: depT(stops[io]) + d, arr: arrT(stops[iT]) + d });
-    else if (io >= 0 && iH > io) leg1.push({ t, dep: depT(stops[io]) + d, hubArr: arrT(stops[iH]) + d });
-    if (iH >= 0 && iT > iH) leg2.push({ t, hubDep: depT(stops[iH]) + d, arr: arrT(stops[iT]) + d });
+    const io = idxOf(stops, o), iT = idxOf(stops, T);
+    if (io >= 0 && iT > io) { direct.push({ kind: "direct", t, dep: depT(stops[io]) + d, arr: arrT(stops[iT]) + d }); continue; }
+    for (const h of hubs) {
+      const iH = idxOf(stops, h.st);
+      if (io >= 0 && iH > io) leg1.push({ t, hub: h, dep: depT(stops[io]) + d, hubArr: arrT(stops[iH]) + d });
+      if (iH >= 0 && iT > iH) leg2.push({ t, hub: h, hubDep: depT(stops[iH]) + d, arr: arrT(stops[iT]) + d });
+    }
   }
-  const transfers = [];
+  // 乗る列車ごとに、全ての乗り換え駅の中で一番早く着く乗り継ぎを1つ選ぶ
+  const best = new Map();
   for (const a of leg1) {
     const b = leg2
-      .filter((x) => x.t.tr !== a.t.tr && x.hubDep >= a.hubArr + CONFIG.TRANSFER_MIN * 60)
+      .filter((x) => x.hub.st === a.hub.st && x.t.tr !== a.t.tr && x.hubDep >= a.hubArr + a.hub.min * 60)
       .sort((x, y) => x.arr - y.arr)[0];
-    if (b) transfers.push({ kind: "transfer", a, b, dep: a.dep, arr: b.arr });
+    if (!b) continue;
+    const cur = best.get(a.t.tr);
+    if (!cur || b.arr < cur.arr) best.set(a.t.tr, { kind: "transfer", a, b, dep: a.dep, arr: b.arr });
   }
-  const all = [...direct, ...transfers].filter((j) => j.dep - now > -30);
+  const all = [...direct, ...best.values()].filter((j) => j.dep - now > -30);
   // あとに出て、先に着く(または同じ)別の選択肢があるものは出さない
   return all.filter((A) => !all.some((B) => B !== A && B.dep >= A.dep && B.arr <= A.arr &&
     (B.dep > A.dep || B.arr < A.arr || (B.kind === "direct" && A.kind === "transfer"))));
@@ -419,7 +436,7 @@ function journeyBoard(judge, limit) {
     ? `<ul>${list.map((j, i) => journeyRow(j, i === 0, judge, limit, showLast && j === lastOk)).join("")}</ul>`
     : `<p class="empty">いま探せる範囲に、${esc(CONFIG.STATION.name)}駅に行ける列車は見つかりません。</p>`;
   const note = `<p class="note">いま走っている列車と、運用表から分かる折り返し予定の列車(「折り返し予定」と表示)から探しています。折り返し予定の列車は、運用表が実際と違う場合があります。
-    乗り換えは${esc(CONFIG.HUB.name)}駅で${CONFIG.TRANSFER_MIN}分以上の余裕を見ています。JRなど京王線以外からの乗り換えには対応していません。</p>`;
+    乗り換えは${esc(hubList().map((h) => h.name).join("・"))}の各駅で乗り換えられます(調布は3分以上、ほかの駅は対面乗り換えとして同じホームでの乗り継ぎを想定)。JRなど京王線以外からの乗り換えには対応していません。</p>`;
   return `<section class="board">${head}${body}${note}</section>`;
 }
 
@@ -428,8 +445,9 @@ function journeyRow(j, first, judge, limit, isLast) {
     const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
     return `<span class="chip ${esc(typeCls(t, sy))}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>`;
   };
-  const o = stationName(state.origin), T = CONFIG.STATION.name, H = CONFIG.HUB.name;
+  const o = stationName(state.origin), T = CONFIG.STATION.name;
   const direct = j.kind === "direct";
+  const H = direct ? "" : j.a.hub.name;
   const trs = direct ? [j.t] : [j.a.t, j.b.t];
   let title, meta;
   if (direct) {
@@ -460,7 +478,8 @@ function journeyRow(j, first, judge, limit, isLast) {
 function buildOriginSelect() {
   const sel = $("#origin");
   const groups = [["京王線(競馬場線・動物園線を含む)", 1, 37], ["高尾線", 38, 43], ["相模原線", 44, 54]];
-  const stations = state.cfg.pos_list.filter((p) => p.kind === "駅" && /^E0\d\d$/.test(p.ID))
+  const excluded = new Set(CONFIG.EXCLUDED_NAMES);
+  const stations = state.cfg.pos_list.filter((p) => p.kind === "駅" && /^E0\d\d$/.test(p.ID) && !excluded.has(normName(p.name)))
     .map((p) => ({ st: String(parseInt(p.ID.slice(1), 10)), name: p.name, n: parseInt(p.ID.slice(1), 10) }));
   sel.innerHTML = groups.map(([label, lo, hi]) => `<optgroup label="${esc(label)}">${
     stations.filter((x) => x.n >= lo && x.n <= hi).sort((a, b) => a.n - b.n).map((x) =>
