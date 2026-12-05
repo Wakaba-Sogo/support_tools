@@ -44,7 +44,15 @@ ul{list-style:none; margin:0; padding:0}
 .row{display:grid; grid-template-columns:auto 1fr auto; gap:2px 12px; align-items:center; padding:12px 14px; border-top:1px solid var(--line)}
 .row:first-child{border-top:0}
 .chip{min-width:2.2em; text-align:center; padding:2px 6px; border-radius:4px; color:#fff; font-weight:700; background:#4a5560}
-.t1{background:#b3261e}.t2{background:#b05400}.t3{background:#136f7c}.t5{background:#5b4bb7}.t9{background:#1b4f9c}
+/* 種別色: 1=特急 2=急行 3=快速 5=区間急行 6=各停 9=京王ライナー、tr=臨時、tm=Mt.TAKAO */
+.t1{background:#da007a;color:#fff}
+.t2{background:#00a785;color:#fff}
+.t3{background:#436488;color:#fff}
+.t5{background:#d8ca00;color:#fff}
+.t6{background:#898989;color:#fff}
+.t9{background:rgba(35,31,32,1);color:#fff}
+.tr{background:#fff;color:#000;box-shadow:inset 0 0 0 1px #898989}
+.tm{background:#fff;color:#618e2b;box-shadow:inset 0 0 0 1px #618e2b}
 .dest{font-weight:700}
 .eta{font-variant-numeric:tabular-nums; text-align:right; font-weight:700}
 .meta{grid-column:2 / 4; font-size:13px; color:var(--sub)}
@@ -234,6 +242,13 @@ const THROUGH_TOEI = /新線新宿/;
 const TOEI_THROUGH_LABEL = "都営新宿線直通";
 // 行先の表示名。「〜方面」「〜直通」はそのまま、駅名には「行」を付ける
 const destLabel = (name) => (/(方面|直通)$/.test(name) ? name : `${name}行`);
+// 種別の見た目(CSSクラス)。臨時・Mt.TAKAOは名前で判定し、それ以外は種別コードで決める
+function typeCls(t, sy) {
+  const label = `${sy.name || ""}${sy.iconname || ""}`;
+  if (/Mt|高尾/i.test(label)) return "tm";
+  if (/臨/.test(label)) return "tr";
+  return `t${t.sy_tr}`;
+}
 const TYPE_BY_HEAD = { "0": "1", "1": "2", "2": "3", "4": "5", "5": "6", "6": "6", "7": "9" }; // 列車番号の先頭の数字から、種別を推定
 // 位置情報にまだ出ていない折り返し列車を、運用表から探す。前の列車の終点から出て、時刻がつながるものだけを採用する。
 async function predictSuccessors(running, dias) {
@@ -411,7 +426,7 @@ function journeyBoard(judge, limit) {
 function journeyRow(j, first, judge, limit, isLast) {
   const chip = (t) => {
     const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
-    return `<span class="chip t${esc(t.sy_tr)}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>`;
+    return `<span class="chip ${esc(typeCls(t, sy))}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>`;
   };
   const o = stationName(state.origin), T = CONFIG.STATION.name, H = CONFIG.HUB.name;
   const direct = j.kind === "direct";
@@ -468,7 +483,7 @@ function rowHtml(t, first, judge, limit) {
   }
   const delay = t.delay > 0 ? `<span class="delay">約${t.delay}分遅れ</span> ` : "";
   return `<li class="row ${cls} ${first ? "first" : ""}">
-    <span class="chip t${esc(t.sy_tr)}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>
+    <span class="chip ${esc(typeCls(t, sy))}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>
     <span><span class="dest">${esc(dest)}</span>${badge}</span>
     <span class="eta" data-eta="${t.eta}"></span>
     <span class="meta">${esc(CONFIG.STATION.name)}着 ${fmtHM(t.eta)} ${delay}${esc(where)}</span>
