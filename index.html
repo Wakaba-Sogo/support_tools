@@ -397,10 +397,6 @@ async function refresh() {
         ik: Object.fromEntries(c.ikisaki.map((i) => [i.code, i.name])),
         sy: Object.fromEntries(c.syasyu.map((s) => [s.code, s])),
       };
-      console.log("c.pos names:", c.pos.filter((p) => p.kind === "駅").map((p) => `${p.ID}:${p.name}`));
-      console.log("c.pos len:", c.pos.length, "names:", c.pos.filter((p) => p.kind === "駅").map((p) => `${p.ID}:${p.name}`));
-      console.log("set cfg len:", c.pos.length, "first:", c.pos[0], "has sasazuka:", c.pos.some((p) => String(p.name).includes("笹塚")));
-      console.log("around E002:", c.pos.filter((p) => ["E001", "E002", "E003", "E034"].includes(p.ID)));
       buildOriginSelect();
     }
     const traffic = await api("/api/traffic");
@@ -480,7 +476,6 @@ const normName = (n) => String(n).replace(/駅$/, "");
 function hubList() {
   const seen = new Set();
   const out = [];
-  console.log("pos_list sasazuka:", state.cfg.pos_list.filter((p) => p.name && p.name.includes("笹塚")));
   for (const p of state.cfg.pos_list) {
     if (p.kind !== "駅") continue;
     const name = normName(p.name);
@@ -503,12 +498,10 @@ const depT = (s) => parseHM(s.ht || s.tt); // 出る時刻
 // 直通と、乗り換え駅での乗り継ぎ(最大 MAX_TRIPS 本)を探す。遅れ分は、位置情報の遅れをそのまま足す。
 // 乗る駅で最初に乗る列車ごとに、乗り換え駅を経由して若葉台へ一番早く着く行き方を探す。
 function findJourneys(trains, dias, o) {
-  console.log("findJourneys cfg len:", state.cfg?.pos_list?.length, "first:", state.cfg?.pos_list?.[0], "has sasazuka:", state.cfg?.pos_list?.some((p) => String(p.name).includes("笹塚")));
   const T = CONFIG.STATION.st, now = nowSec();
   const hubMap = new Map(hubList().filter((h) => h.st !== o && h.st !== T).map((h) => [h.st, h]));
   const chofuHub = hubList().find((h) => h.name === "調布");
   const chofuSt = chofuHub ? chofuHub.st : null;
-  console.log("hubList raw:", hubList());
 
   const recs = [];
   for (const t of trains) {
@@ -523,7 +516,6 @@ function findJourneys(trains, dias, o) {
     }
     recs.push({ t, list, idx });
   }
-  console.log("hubMap keys:", [...hubMap.keys()], "sample r1 stops:", recs.find((r) => r.idx.get(o) !== undefined)?.list.map((x) => x.st));
 
   const dirOf = (list, i, j) => {
     const a = parseInt(list[i].st, 10), b = parseInt(list[j].st, 10);
@@ -532,8 +524,6 @@ function findJourneys(trains, dias, o) {
   };
 
   const found = [];
-  console.log("origin:", o, "recs count:", recs.length, "r1 hits:", recs.filter((r) => r.idx.get(o) !== undefined).length);
-  console.log("r1 detail:", recs.filter((r) => r.idx.get(o) !== undefined).map((r) => ({ tr: r.t.tr, stops: r.list.map((x) => x.st) })));
   for (const r1 of recs) {
     const io = r1.idx.get(o);
     if (io === undefined || io >= r1.list.length - 1 || r1.list[io].dep - now <= -30) continue;
@@ -586,7 +576,6 @@ function findJourneys(trains, dias, o) {
       const cur = frontier;
       frontier = [];
       for (const f of cur) {
-        console.log("frontier hub:", f.st, "arr:", f.arr, "atTerminus:", f.atTerminus, "legs:", f.legs.map((x) => x.t.tr));
         if (f.arr !== best.get(f.st)) continue;
         const minT = hubMap.get(f.st).min * 60;
         for (const r of recs) {
