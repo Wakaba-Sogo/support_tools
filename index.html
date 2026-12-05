@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>通学支援ツール(仮)</title>
+<title>若葉台駅 登校ナビ</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap" rel="stylesheet">
@@ -57,14 +57,18 @@ ul{list-style:none; margin:0; padding:0}
 .delay{color:var(--ng); font-weight:700}
 .empty{padding:16px 14px; color:var(--sub)}
 footer{font-size:12px; color:var(--sub); margin-top:24px}
+.field{margin-bottom:10px}
+.chips{display:flex; gap:4px}
+.badge.last{background:var(--blue); color:var(--card)}
+.board .note{margin:0; padding:10px 14px; border-top:1px solid var(--line); font-size:13px; color:var(--sub)}
 </style>
 </head>
 <body>
 <main>
   <h1>若葉台駅 登校ナビ</h1>
 
-  <label for="pattern">あなたの登校時刻</label>
-  <select id="pattern"></select>
+  <div class="field"><label for="origin">乗る駅</label><select id="origin"></select></div>
+  <div class="field"><label for="pattern">あなたの登校時刻</label><select id="pattern"></select></div>
 
   <div class="goal" id="goal" aria-live="polite"></div>
   <div id="notice"></div>
@@ -92,6 +96,8 @@ const CONFIG = {
   },
   WALK_MIN: 10,   // 駅から校門までの徒歩(分)
   BUFFER_MIN: 3,  // 靴の履き替え・教室移動の余裕(分)
+  HUB: { st: "16", name: "調布" }, // 乗り換えに使う駅(京王線⇔相模原線)
+  TRANSFER_MIN: 3, // 乗り換えに最低限必要な時間(分)
   REFRESH_MS: 20000,                 // 通常の更新間隔
   NIGHT_REFRESH_MS: 5 * 60 * 1000,   // 運行のない深夜(1:00〜4:30)の更新間隔
   IDLE_STOP_MS: 10 * 60 * 1000,      // 操作がこの時間なければ自動更新を止める
@@ -147,15 +153,24 @@ const api = (path) => fetch(CONFIG.WORKER + path).then((r) => {
   return r.json();
 });
 
-const diaCache = new Map();
-setInterval(() => diaCache.clear(), 30 * 60 * 1000);
-function stopAt(trainId) {
-  if (!diaCache.has(trainId)) {
-    diaCache.set(trainId, api(`/api/dia/${encodeURIComponent(trainId)}`)
-      .then((d) => d.dy.find((s) => s.st === CONFIG.STATION.st && s.pa === "1") || null)
-      .catch(() => { diaCache.delete(trainId); return null; }));
-  }
-  return diaCache.get(trainId);
+// 時刻表は、まとめて取得して端末内に保存する(見つかったものは30分、見つからなかったものは3分)
+const diaCache = new Map(); // 列車番号 -> { stops, at }
+async function getDias(ids) {
+  const now = Date.now();
+  const unique = [...new Set(ids)];
+  const need = unique.filter((id) => {
+    const c = diaCache.get(id);
+    return !c || now - c.at > (c.stops ? 30 * 60e3 : 3 * 60e3);
+  });
+  const chunks = [];
+  for (let i = 0; i < need.length; i += 12) chunks.push(need.slice(i, i + 12));
+  await Promise.all(chunks.map(async (chunk) => {
+    try {
+      const res = await api(`/api/dias?ids=${chunk.map(encodeURIComponent).join(",")}`);
+      for (const id of chunk) diaCache.set(id, { stops: res[id] || null, at: now });
+    } catch { /* 取得できなかった分は、次の更新でもう一度試す */ }
+  }));
+  return new Map(unique.map((id) => [id, diaCache.get(id) ? diaCache.get(id).stops : null]));
 }
 
 function flatten(traffic) {
@@ -178,29 +193,42 @@ function dataAgeSec(traffic) {
 }
 
 /* ===== 状態と表示 ===== */
-const state = { pattern: store.get("pattern", "g12"), cfg: null, trains: [], ageSec: null, failed: false, fails: 0, paused: false, fetchedAt: null };
+const state = { pattern: store.get("pattern", "g12"), origin: store.get("origin", CONFIG.STATION.st), cfg: null, trains: [], journeys: null, ageSec: null, failed: false, fails: 0, paused: false, fetchedAt: null };
 
 async function refresh() {
   try {
     if (!state.cfg) {
       const c = await api("/api/config");
       state.cfg = {
+        pos_list: c.pos,
         pos: Object.fromEntries(c.pos.map((p) => [p.ID, p.name])),
         ik: Object.fromEntries(c.ikisaki.map((i) => [i.code, i.name])),
         sy: Object.fromEntries(c.syasyu.map((s) => [s.code, s])),
       };
+      buildOriginSelect();
     }
     const traffic = await api("/api/traffic");
-    const candidates = flatten(traffic).filter(CONFIG.STATION.isCandidate);
-    const stops = await Promise.all(candidates.map((t) => stopAt(t.tr)));
+    const origin = state.origin;
+    const arrivalMode = origin === CONFIG.STATION.st;
+    const running = flatten(traffic).filter((t) => t.line !== "I"); // 井の頭線は対象外
+    const candidates = arrivalMode ? running.filter(CONFIG.STATION.isCandidate) : running;
+    const dias = await getDias(candidates.map((t) => t.tr));
+    if (origin !== state.origin) return; // 取得中に駅が切り替えられた
     const now = nowSec();
-    state.trains = candidates.map((t, i) => {
-      if (!stops[i]) return null;
-      const sched = parseHM(stops[i].tt || stops[i].ht);
-      const delay = parseInt(t.dl, 10) || 0;
-      return { ...t, sched, delay, eta: sched + delay * 60 };
-    }).filter((t) => t && t.eta - now > -90 && t.eta - now < 100 * 60)
-      .sort((a, b) => a.eta - b.eta);
+    if (arrivalMode) {
+      state.journeys = null;
+      state.trains = candidates.map((t) => {
+        const stop = stopOf(dias.get(t.tr), CONFIG.STATION.st);
+        if (!stop) return null;
+        const sched = arrT(stop);
+        const delay = parseInt(t.dl, 10) || 0;
+        return { ...t, sched, delay, eta: sched + delay * 60 };
+      }).filter((t) => t && t.eta - now > -90 && t.eta - now < 100 * 60)
+        .sort((a, b) => a.eta - b.eta);
+    } else {
+      state.trains = [];
+      state.journeys = findJourneys(candidates, dias, origin);
+    }
     state.ageSec = dataAgeSec(traffic);
     state.fetchedAt = new Date();
     state.failed = false;
@@ -227,19 +255,124 @@ function render() {
   else if (state.ageSec !== null && state.ageSec > 180) notice = `位置情報が${Math.round(state.ageSec / 60)}分前から更新されていません。京王電鉄の公式情報も確認してください。`;
   $("#notice").innerHTML = notice ? `<p class="notice" role="status">${esc(notice)}</p>` : "";
 
-  $("#boards").innerHTML = state.cfg ? DIRS.map((d) => {
-    const rows = state.trains.filter((t) => t.ki === d.ki).slice(0, 5);
-    const list = rows.length
-      ? `<ul>${rows.map((t, i) => rowHtml(t, i === 0, judge, limit)).join("")}</ul>`
-      : `<p class="empty">いま、${esc(CONFIG.STATION.name)}駅に向かっている列車は見つかりません。</p>`;
-    return `<section class="board"><header><h2>${esc(d.title)}</h2><div class="sub">${esc(d.sub)}</div></header>${list}</section>`;
-  }).join("") : "";
+  $("#boards").innerHTML = !state.cfg ? ""
+    : state.origin === CONFIG.STATION.st ? arrivalBoards(judge, limit) : journeyBoard(judge, limit);
 
   if (state.fetchedAt) {
     const f = state.fetchedAt;
     $("#updated").textContent = `最終更新 ${pad(f.getHours())}:${pad(f.getMinutes())}:${pad(f.getSeconds())}(自動で更新します)`;
   }
   tick();
+}
+
+function arrivalBoards(judge, limit) {
+  return DIRS.map((d) => {
+    const rows = state.trains.filter((t) => t.ki === d.ki).slice(0, 5);
+    const list = rows.length
+      ? `<ul>${rows.map((t, i) => rowHtml(t, i === 0, judge, limit)).join("")}</ul>`
+      : `<p class="empty">いま、${esc(CONFIG.STATION.name)}駅に向かっている列車は見つかりません。</p>`;
+    return `<section class="board"><header><h2>${esc(d.title)}</h2><div class="sub">${esc(d.sub)}</div></header>${list}</section>`;
+  }).join("");
+}
+
+/* ===== 他の駅から来るときの列車探し ===== */
+const stationName = (st) => (state.cfg && state.cfg.pos["E" + st.padStart(3, "0")]) || st;
+const stopOf = (stops, st) => (stops ? stops.find((s) => s.st === st && s.pa === "1") : null);
+const idxOf = (stops, st) => stops.findIndex((s) => s.st === st && s.pa === "1");
+const arrT = (s) => parseHM(s.tt || s.ht); // 着く時刻
+const depT = (s) => parseHM(s.ht || s.tt); // 出る時刻
+
+// 直通と、乗り換え駅(調布)での乗り換えを探す。遅れ分は、位置情報の遅れをそのまま足す。
+function findJourneys(trains, dias, o) {
+  const T = CONFIG.STATION.st, H = CONFIG.HUB.st, now = nowSec();
+  const direct = [], leg1 = [], leg2 = [];
+  for (const t of trains) {
+    const stops = dias.get(t.tr);
+    if (!stops) continue;
+    const d = (parseInt(t.dl, 10) || 0) * 60;
+    const io = idxOf(stops, o), iT = idxOf(stops, T), iH = idxOf(stops, H);
+    if (io >= 0 && iT > io) direct.push({ kind: "direct", t, dep: depT(stops[io]) + d, arr: arrT(stops[iT]) + d });
+    else if (io >= 0 && iH > io) leg1.push({ t, dep: depT(stops[io]) + d, hubArr: arrT(stops[iH]) + d });
+    if (iH >= 0 && iT > iH) leg2.push({ t, hubDep: depT(stops[iH]) + d, arr: arrT(stops[iT]) + d });
+  }
+  const transfers = [];
+  for (const a of leg1) {
+    const b = leg2
+      .filter((x) => x.t.tr !== a.t.tr && x.hubDep >= a.hubArr + CONFIG.TRANSFER_MIN * 60)
+      .sort((x, y) => x.arr - y.arr)[0];
+    if (b) transfers.push({ kind: "transfer", a, b, dep: a.dep, arr: b.arr });
+  }
+  const all = [...direct, ...transfers].filter((j) => j.dep - now > -30);
+  // あとに出て、先に着く(または同じ)別の選択肢があるものは出さない
+  return all.filter((A) => !all.some((B) => B !== A && B.dep >= A.dep && B.arr <= A.arr &&
+    (B.dep > A.dep || B.arr < A.arr || (B.kind === "direct" && A.kind === "transfer"))));
+}
+
+function journeyBoard(judge, limit) {
+  const name = stationName(state.origin);
+  const head = `<header><h2>${esc(name)}駅から${esc(CONFIG.STATION.name)}駅へ</h2>
+    <div class="sub">右の数字は、${esc(name)}駅を発車するまでの時間です</div></header>`;
+  if (state.journeys === null) return `<section class="board">${head}<p class="empty">探しています…</p></section>`;
+  const now = nowSec();
+  let list = state.journeys.filter((j) => j.dep - now < 75 * 60).sort((a, b) => a.dep - b.dep);
+  const okList = judge ? list.filter((j) => j.arr <= limit) : [];
+  const lastOk = okList.length ? okList[okList.length - 1] : null;
+  // 「最終」は、そのあとに出る遅刻の列車が見つかっているときだけ示す(まだ見えていない列車があるため)
+  const showLast = lastOk && list.some((j) => j.dep > lastOk.dep && j.arr > limit);
+  list = list.slice(0, Math.min(10, Math.max(6, lastOk ? list.indexOf(lastOk) + 3 : 6)));
+  const body = list.length
+    ? `<ul>${list.map((j, i) => journeyRow(j, i === 0, judge, limit, showLast && j === lastOk)).join("")}</ul>`
+    : `<p class="empty">いま探せる範囲に、${esc(CONFIG.STATION.name)}駅に行ける列車は見つかりません。</p>`;
+  const note = `<p class="note">いま走っている列車と、出発直前の列車から探しています。まだ出発していない列車は表示されません。
+    乗り換えは${esc(CONFIG.HUB.name)}駅で${CONFIG.TRANSFER_MIN}分以上の余裕を見ています。JRなど京王線以外からの乗り換えには対応していません。</p>`;
+  return `<section class="board">${head}${body}${note}</section>`;
+}
+
+function journeyRow(j, first, judge, limit, isLast) {
+  const chip = (t) => {
+    const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
+    return `<span class="chip t${esc(t.sy_tr)}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>`;
+  };
+  const o = stationName(state.origin), T = CONFIG.STATION.name, H = CONFIG.HUB.name;
+  const direct = j.kind === "direct";
+  const trs = direct ? [j.t] : [j.a.t, j.b.t];
+  let title, meta;
+  if (direct) {
+    const dn = state.cfg.ik[j.t.ik_tr] || state.cfg.ik[j.t.ik] || "";
+    title = /方面$/.test(dn) ? dn : `${dn}行`;
+    meta = `${o}発 ${fmtHM(j.dep)} → ${T}着 ${fmtHM(j.arr)}`;
+  } else {
+    title = `${H}で乗り換え`;
+    meta = `${o}発 ${fmtHM(j.dep)} → ${H}着 ${fmtHM(j.a.hubArr)}、${H}発 ${fmtHM(j.b.hubDep)} → ${T}着 ${fmtHM(j.arr)}`;
+  }
+  const delay = Math.max(...trs.map((t) => parseInt(t.dl, 10) || 0));
+  let cls = "", badge = "";
+  if (judge) {
+    const margin = Math.round((limit - j.arr) / 60);
+    if (j.arr <= limit) { cls = "ok"; badge = `<span class="badge">間に合う(あと${margin}分余裕)</span>`; }
+    else { cls = "late"; badge = `<span class="badge">遅刻の可能性</span>`; }
+    if (isLast) badge += `<span class="badge last">間に合う最終</span>`;
+  }
+  return `<li class="row ${cls} ${first ? "first" : ""}">
+    <span class="chips">${trs.map(chip).join("")}</span>
+    <span><span class="dest">${esc(title)}</span>${badge}</span>
+    <span class="eta" data-eta="${j.dep}"></span>
+    <span class="meta">${esc(meta)} ${delay > 0 ? `<span class="delay">約${delay}分遅れ</span>` : ""}</span>
+  </li>`;
+}
+
+// 乗る駅の選択肢(設定の読み込み後に作る)
+function buildOriginSelect() {
+  const sel = $("#origin");
+  const groups = [["京王線(競馬場線・動物園線を含む)", 1, 37], ["高尾線", 38, 43], ["相模原線", 44, 54]];
+  const stations = state.cfg.pos_list.filter((p) => p.kind === "駅" && /^E0\d\d$/.test(p.ID))
+    .map((p) => ({ st: String(parseInt(p.ID.slice(1), 10)), name: p.name, n: parseInt(p.ID.slice(1), 10) }));
+  sel.innerHTML = groups.map(([label, lo, hi]) => `<optgroup label="${esc(label)}">${
+    stations.filter((x) => x.n >= lo && x.n <= hi).sort((a, b) => a.n - b.n).map((x) =>
+      `<option value="${x.st}">${esc(x.st === CONFIG.STATION.st ? `${x.name}(駅に着く列車を見る)` : x.name)}</option>`).join("")
+  }</optgroup>`).join("");
+  sel.value = state.origin;
+  if (sel.value !== state.origin) { state.origin = CONFIG.STATION.st; sel.value = state.origin; }
 }
 
 function rowHtml(t, first, judge, limit) {
@@ -307,6 +440,14 @@ const select = $("#pattern");
 select.innerHTML = CONFIG.PATTERNS.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join("");
 select.value = CONFIG.PATTERNS.some((p) => p.id === state.pattern) ? state.pattern : CONFIG.PATTERNS[0].id;
 select.addEventListener("change", () => { state.pattern = select.value; store.set("pattern", state.pattern); render(); });
+$("#origin").addEventListener("change", (e) => {
+  state.origin = e.target.value;
+  store.set("origin", state.origin);
+  state.journeys = null;
+  state.trains = [];
+  render();
+  resume();
+});
 
 render();
 loop();
