@@ -105,33 +105,16 @@ async function loadConfig() {
   return JSON.stringify({ version: ver, pos: pos.pos, ikisaki: ikisaki.ikisaki, syasyu: syasyu.syasyu });
 }
 
-// 運行情報。unkou_pub.csv は案内文、unkou_pub2.csv は路線ごとの状況コード(senku_1=京王線、senku_2=井の頭線)。
-// 区切りが空白でもカンマでもタブでも読めるようにしてある。うまく読めないときは、/api/unkou の raw を見て形を確認する。
+// 運行情報。unkou_pub2.csv の路線ごとの状況コード(senku_1=京王線、senku_2=井の頭線)だけを使う。
+// 区切りが空白でもカンマでもタブでも読める。うまく読めないときは、/api/unkou の raw を見て形を確認する。
 async function loadUnkou() {
-  const ts = Date.now();
-  const [pub, pub2] = await Promise.all([
-    get(`/unkouinf/unkou_pub.csv?_=${ts}`),
-    get(`/unkouinf/unkou_pub2.csv?_=${ts + 1}`),
-  ]);
-  const lines = (t) => t.replace(/^﻿/, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-
-  // 案内文: 「unkou_type1 本文,本文」の形。同じ文が2つ並んでいるので、1つ目だけ使う。
-  const messages = [];
-  for (const l of lines(pub)) {
-    const m = /^unkou_type\d+[\s,]*(.*)$/.exec(l);
-    if (!m) continue;
-    const msg = m[1].split(",")[0].trim();
-    if (msg && !messages.includes(msg)) messages.push(msg);
-  }
-
-  // 状況コード: 「senku_1 jyokyo_1」の形
+  const pub2 = await get(`/unkouinf/unkou_pub2.csv?_=${Date.now()}`);
   const senku = {};
-  for (const l of lines(pub2)) {
+  for (const l of pub2.replace(/^\uFEFF/, "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean)) {
     const m = /^senku_(\d+)[\s,]+(jyokyo_\d+)/.exec(l);
     if (m) senku[m[1]] = m[2];
   }
-
-  return JSON.stringify({ keio: senku["1"] || null, inokashira: senku["2"] || null, messages, raw: { pub, pub2 } });
+  return JSON.stringify({ keio: senku["1"] || null, inokashira: senku["2"] || null, raw: { pub2 } });
 }
 
 // 混雑度: 直近 windowMin 分の投稿を、列車ごと・駅ごとに中央値でまとめる。
