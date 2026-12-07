@@ -6,7 +6,7 @@ const ALLOWED_ORIGINS = [
   "https://wakaba-sogo.github.io", // ← GitHub PagesのURLに書き換える
   "http://localhost:8000",              // ← ローカル確認用
 ];
-const TTL = { traffic: 20, config: 3600, dia: 1800 }; // 秒
+const TTL = { traffic: 20, config: 3600, dia: 1800, unkou: 60 }; // 秒
 const UA = "tsugaku-navi/0.1 (school project; cached proxy)";
 
 class HttpError extends Error {
@@ -34,6 +34,9 @@ export default {
       } else if (pathname === "/api/config") {
         ttl = TTL.config;
         text = await cached(ctx, "config", ttl, loadConfig);
+      } else if (pathname === "/api/unkou") {
+        ttl = TTL.unkou;
+        text = await cached(ctx, "unkou", ttl, loadUnkou);
       } else if (pathname === "/api/dias") {
         // 複数の列車の時刻表をまとめて返す(最大12本)。通信回数を減らすため。
         const ids = (new URL(request.url).searchParams.get("ids") || "").split(",").filter(Boolean);
@@ -90,6 +93,35 @@ async function loadConfig() {
     ["position", "ikisaki", "syasyu"].map((n) => get(`/config/${n}.json?ver=${ver}`).then(JSON.parse))
   );
   return JSON.stringify({ version: ver, pos: pos.pos, ikisaki: ikisaki.ikisaki, syasyu: syasyu.syasyu });
+}
+
+// 運行情報。unkou_pub.csv は案内文、unkou_pub2.csv は路線ごとの状況コード(senku_1=京王線、senku_2=井の頭線)。
+// 区切りが空白でもカンマでもタブでも読めるようにしてある。うまく読めないときは、/api/unkou の raw を見て形を確認する。
+async function loadUnkou() {
+  const ts = Date.now();
+  const [pub, pub2] = await Promise.all([
+    get(`/unkouinf/unkou_pub.csv?_=${ts}`),
+    get(`/unkouinf/unkou_pub2.csv?_=${ts + 1}`),
+  ]);
+  const lines = (t) => t.replace(/^﻿/, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+  // 案内文: 「unkou_type1 本文,本文」の形。同じ文が2つ並んでいるので、1つ目だけ使う。
+  const messages = [];
+  for (const l of lines(pub)) {
+    const m = /^unkou_type\d+[\s,]*(.*)$/.exec(l);
+    if (!m) continue;
+    const msg = m[1].split(",")[0].trim();
+    if (msg && !messages.includes(msg)) messages.push(msg);
+  }
+
+  // 状況コード: 「senku_1 jyokyo_1」の形
+  const senku = {};
+  for (const l of lines(pub2)) {
+    const m = /^senku_(\d+)[\s,]+(jyokyo_\d+)/.exec(l);
+    if (m) senku[m[1]] = m[2];
+  }
+
+  return JSON.stringify({ keio: senku["1"] || null, inokashira: senku["2"] || null, messages, raw: { pub, pub2 } });
 }
 
 function json(obj, status = 200, headers = {}) {
