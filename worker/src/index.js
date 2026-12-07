@@ -8,7 +8,9 @@ const ALLOWED_ORIGINS = [
 ];
 const TTL = { traffic: 20, config: 3600, dia: 1800, unkou: 60, crowd: 15 }; // 秒
 // 混雑度の表示条件と投稿の制限。投稿が少ないうちは、MIN_POSTS を1にすると表示されやすくなる。
-const CROWD = { windowMin: 30, minPosts: 1, maxTrains: 30, sameSpotSec: 600, perDevicePerHour: 20, perIpPerHour: 200 };
+// 基本データの採用条件: 同じ(平日/土休日, 列車, 駅)に、minPosts 件以上の投稿が、minDays 日以上にまたがってあること。
+const BASE = { minPosts: 5, minDays: 2, keepDays: 180 };
+const CROWD = { windowMin: 30, minPosts: 2, maxTrains: 30, sameSpotSec: 600, perDevicePerHour: 20, perIpPerHour: 200 };
 const UA = "tsugaku-navi/0.1 (school project; cached proxy)";
 
 class HttpError extends Error {
@@ -16,6 +18,9 @@ class HttpError extends Error {
 }
 
 export default {
+  // 定期実行(Cloudflareの「Cron Triggers」に登録したとき)。基本データを作り直す。
+  async scheduled(event, env, ctx) { ctx.waitUntil(rebuildBase(env)); },
+
   async fetch(request, env, ctx) {
     const origin = request.headers.get("Origin");
     if (origin && !ALLOWED_ORIGINS.includes(origin)) return json({ error: "forbidden" }, 403);
@@ -175,6 +180,48 @@ async function postCrowd(request, env, cors) {
   return json({ ok: true }, 200, cors);
 }
 
+// 基本データを作り直す。過去 keepDays 日の投稿を「平日/土休日 × 列車 × 駅」でまとめ、条件を満たすものの中央値を base に入れる。
+// 日付は日本時間で数え、0〜3時の投稿は前日の運行として扱う。祝日は holidays-jp から取り、取れなければ土日だけを休日にする。
+async function rebuildBase(env) {
+  const now = Math.floor(Date.now() / 1000);
+  const { results } = await env.DB.prepare("SELECT train, st, level, created FROM posts WHERE created > ?")
+    .bind(now - BASE.keepDays * 86400).all();
+  let holidays = new Set();
+  try {
+    const r = await fetch("https://holidays-jp.github.io/api/v1/date.json");
+    if (r.ok) holidays = new Set(Object.keys(await r.json()));
+  } catch { /* 祝日が取れなくても土日だけで作る */ }
+
+  const groups = new Map();
+  for (const p of results) {
+    let t = new Date((p.created + 9 * 3600) * 1000);
+    if (t.getUTCHours() < 3) t = new Date(t.getTime() - 86400e3);
+    const ymd = t.toISOString().slice(0, 10), wd = t.getUTCDay();
+    const daytype = wd === 0 || wd === 6 || holidays.has(ymd) ? "holiday" : "weekday";
+    const key = `${daytype}|${p.train}|${p.st}`;
+    const g = groups.get(key) || { daytype, train: p.train, st: p.st, levels: [], days: new Set() };
+    g.levels.push(p.level);
+    g.days.add(ymd);
+    groups.set(key, g);
+  }
+
+  const rows = [];
+  for (const g of groups.values()) {
+    if (g.levels.length < BASE.minPosts || g.days.size < BASE.minDays) continue;
+    g.levels.sort((a, b) => a - b);
+    const n = g.levels.length;
+    const level = n % 2 ? g.levels[(n - 1) / 2] : Math.round((g.levels[n / 2 - 1] + g.levels[n / 2]) / 2);
+    rows.push({ ...g, level, n, days: g.days.size });
+  }
+  // 古い基本データを消して、新しいものを入れる(1回の処理にまとめるので、途中の状態は見えない)
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM base"),
+    ...rows.map((r) => env.DB.prepare("INSERT INTO base (daytype, train, st, level, n, days, updated) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(r.daytype, r.train, r.st, r.level, r.n, r.days, now)),
+  ]);
+  return { posts: results.length, groups: groups.size, adopted: rows.length, sample: rows.slice(0, 10).map(({ daytype, train, st, level, n, days }) => ({ daytype, train, st, level, n, days })) };
+}
+
 // 投稿の一覧と削除。本人は自分の投稿(device で判断)、管理人は ADMIN_TOKEN を送れば全員の投稿を扱える。
 //   POST /api/crowd/mine   {device}        自分の直近24時間の投稿
 //   POST /api/crowd/all    {token}         管理人: 直近7日の全員の投稿(最大100件)
@@ -199,6 +246,10 @@ async function manageCrowd(request, env, cors, pathname) {
   }
   const owner = /^[0-9a-fA-F-]{16,64}$/.test(device) ? await ownerOf(device) : null;
 
+  if (pathname === "/api/crowd/rebuild") {
+    if (!admin) return json({ error: "forbidden" }, 403, cors);
+    return json(await rebuildBase(env), 200, cors);
+  }
   if (pathname === "/api/crowd/mine") {
     if (!owner) return json({ error: "bad_request" }, 400, cors);
     const { results } = await env.DB.prepare("SELECT id, train, st, level, created FROM posts WHERE owner = ? AND created > ? ORDER BY created DESC LIMIT 50")
