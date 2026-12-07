@@ -8,7 +8,7 @@ const ALLOWED_ORIGINS = [
 ];
 const TTL = { traffic: 20, config: 3600, dia: 1800, unkou: 60, crowd: 15 }; // 秒
 // 混雑度の表示条件と投稿の制限。投稿が少ないうちは、MIN_POSTS を1にすると表示されやすくなる。
-const CROWD = { windowMin: 30, minPosts: 2, maxTrains: 30, sameSpotSec: 600, perDevicePerHour: 20, perIpPerHour: 200 };
+const CROWD = { windowMin: 30, minPosts: 1, maxTrains: 30, sameSpotSec: 600, perDevicePerHour: 20, perIpPerHour: 200 };
 const UA = "tsugaku-navi/0.1 (school project; cached proxy)";
 
 class HttpError extends Error {
