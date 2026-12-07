@@ -72,6 +72,18 @@ footer{font-size:12px; color:var(--sub); margin-top:24px}
 .alert b{display:block; font-size:16px}
 .alert.ok{background:var(--ok-bg); color:var(--ok)}
 .alert.ok b{font-size:14px}
+.crowd{margin-right:12px; white-space:nowrap}
+.lv{font-weight:700}
+.lv1,.lv2{color:var(--ok)}
+.lv3{color:var(--warn)}
+.lv4,.lv5{color:var(--ng)}
+.postbtn{font:inherit; font-size:12px; margin-left:6px; padding:1px 8px; color:var(--blue); background:transparent; border:1px solid var(--blue); border-radius:99px; cursor:pointer}
+dialog{width:calc(100% - 28px); max-width:420px; padding:16px; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:12px}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog h2{margin-bottom:8px}
+.lvbtns{display:grid; gap:8px; margin:12px 0}
+.lvbtns button, .closebtn{font:inherit; padding:10px 12px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px; cursor:pointer; text-align:left}
+.closebtn{width:100%; text-align:center}
 .board .note{margin:0; padding:10px 14px; border-top:1px solid var(--line); font-size:13px; color:var(--sub)}
 </style>
 </head>
@@ -93,6 +105,15 @@ footer{font-size:12px; color:var(--sub); margin-top:24px}
     <p>折り返し列車の予測に用いる運用表は公式のものではなく、誤りを含む場合があります。運用表の内容を、京王電鉄などに問い合わせることはお控えください。</p>
   </footer>
 </main>
+
+<dialog id="crowdDlg" aria-labelledby="crowdTitle">
+  <h2 id="crowdTitle">混雑度を投稿</h2>
+  <label for="crowdSt">どの駅を出たあとの混み具合ですか</label>
+  <select id="crowdSt"></select>
+  <div class="lvbtns" id="crowdBtns"></div>
+  <p class="sub" id="crowdMsg" role="status"></p>
+  <button type="button" class="closebtn" id="crowdClose">閉じる</button>
+</dialog>
 
 <script>
 "use strict";
@@ -121,6 +142,8 @@ const CONFIG = {
   EXCLUDED_NAMES: ["府中競馬正門前", "多摩動物公園"],
   // 運行情報の状況コード(jyokyo_1 以外のときに、画面上部に警告を出す)
   JYOKYO: { jyokyo_1: "概ね平常運行", jyokyo_2: "運転見合わせ", jyokyo_3: "一部運転見合わせ", jyokyo_4: "遅れています" },
+  // 混雑度の5段階(1=いちばん空いている)
+  CROWD: ["", "とても空いている", "空いている", "ふつう", "混んでいる", "とても混んでいる"],
   UNYOU_URL: "data/unyou.json", // 列車運用(どの列車が次にどの列車になるか)
   HOLIDAYS_URL: "https://holidays-jp.github.io/api/v1/date.json", // 祝日の一覧(取得できなければ土日のみ休日扱い)
   REFRESH_MS: 20000,                 // 通常の更新間隔
@@ -221,7 +244,7 @@ function dataAgeSec(traffic) {
 }
 
 /* ===== 状態と表示 ===== */
-const state = { pattern: store.get("pattern", "g12"), origin: store.get("origin", CONFIG.STATION.st), cfg: null, trains: [], journeys: null, unkou: null, unyou: null, holidays: null, ageSec: null, failed: false, fails: 0, paused: false, fetchedAt: null };
+const state = { pattern: store.get("pattern", "g12"), origin: store.get("origin", CONFIG.STATION.st), cfg: null, trains: [], journeys: null, crowd: {}, unkou: null, unyou: null, holidays: null, ageSec: null, failed: false, fails: 0, paused: false, fetchedAt: null };
 
 /* ===== 運用データによる、折り返し列車の先読み ===== */
 async function loadUnyou() {
@@ -435,6 +458,7 @@ async function refresh() {
     } else {
       state.trains = [];
       state.journeys = findJourneys(candidates, dias, origin);
+      await fetchCrowd();
     }
     state.ageSec = dataAgeSec(traffic);
     state.fetchedAt = new Date();
@@ -541,7 +565,7 @@ function findJourneys(trains, dias, o) {
       if (!idx.has(s.st)) idx.set(s.st, list.length);
       list.push({ st: s.st, arr: arrT(s) + d, dep: depT(s) + d });
     }
-    recs.push({ t, list, idx });
+    recs.push({ t, list, idx, sts: list.map((x) => x.st) });
   }
 
   const dirOf = (list, i, j) => {
@@ -562,6 +586,8 @@ function findJourneys(trains, dias, o) {
       toName: stationName(r.list[j].st),
       dir: dirOf(r.list, i, j),
       isTerminus: j === r.list.length - 1,
+      sts: r.sts, // その列車が停まる駅(駅番号)の並び
+      i, j,       // sts のうち、乗る駅と降りる駅の位置
     });
 
     let goal = null;
@@ -696,8 +722,77 @@ function journeyRow(j, first, judge, limit, isLast) {
     <span><span class="dest">${esc(title)}</span>${badge}</span>
     <span class="eta" data-eta="${j.dep}"></span>
     <span class="meta">${esc(meta)} ${trs.some((t) => t.predicted) ? "<span class=\"delay\" style=\"color:var(--sub)\">折り返し予定</span> " : ""}${delay > 0 ? `<span class="delay">約${delay}分遅れ</span>` : ""}</span>
+    <span class="meta">${j.legs.map((l, k) => crowdHtml(l, j.legs.length > 1 ? `${k + 1}本目 ` : "")).join("")}</span>
   </li>`;
 }
+
+/* ===== 列車の混雑度 ===== */
+// 乗る駅の発車時の混雑度を探す。なければ、その列車の手前の駅の情報を使う(2件以上の投稿があるものだけ)。
+function crowdHtml(l, prefix) {
+  let body = `<span class="sub">混雑: データなし</span>`;
+  const byStation = state.crowd[l.t.tr];
+  if (byStation) {
+    for (let k = l.i; k >= 0; k--) {
+      const e = byStation[l.sts[k]];
+      if (!e || !e.ok) continue;
+      const where = k === l.i ? "" : `・${stationName(l.sts[k])}発車時`;
+      body = `<span class="lv lv${e.m}">混雑: ${esc(CONFIG.CROWD[e.m])}</span><span class="sub">(${e.n}件${esc(where)})</span>`;
+      break;
+    }
+  }
+  // 投稿画面に渡す内容: 列車番号、この区間で乗っている間に発車する駅、初めに選んでおく駅
+  const target = { tr: l.t.tr, sts: l.sts.slice(l.i, l.j), from: l.sts[l.i] };
+  return `<span class="crowd">${esc(prefix)}${body}<button type="button" class="postbtn" data-crowd="${esc(JSON.stringify(target))}">投稿</button></span>`;
+}
+
+async function fetchCrowd() {
+  const ids = [...new Set((state.journeys || []).flatMap((j) => j.legs.map((l) => l.t.tr)))].slice(0, 30);
+  if (!ids.length) return;
+  try { state.crowd = await api(`/api/crowd?trains=${ids.map(encodeURIComponent).join(",")}`); }
+  catch { /* 取得できなければ前回の内容のまま。なければデータなし表示になる */ }
+}
+
+// 投稿する端末を区別するための、ランダムな番号(個人情報ではない)。連続投稿を止めるためだけに使う。
+function deviceId() {
+  let d = store.get("device", "");
+  if (!/^[0-9a-fA-F-]{16,64}$/.test(d)) {
+    d = crypto.randomUUID ? crypto.randomUUID() : Array.from({ length: 4 }, () => Math.random().toString(16).slice(2).padEnd(8, "0").slice(0, 8)).join("");
+    store.set("device", d);
+  }
+  return d;
+}
+
+let crowdTarget = null;
+$("#crowdBtns").innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" data-level="${n}"><span class="lv lv${n}">${n}</span>　${esc(CONFIG.CROWD[n])}</button>`).join("");
+$("#boards").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-crowd]");
+  if (!b) return;
+  try { crowdTarget = JSON.parse(b.dataset.crowd); } catch { return; }
+  $("#crowdSt").innerHTML = crowdTarget.sts.map((st) => `<option value="${esc(st)}">${esc(stationName(st))}駅</option>`).join("");
+  $("#crowdSt").value = crowdTarget.from;
+  $("#crowdMsg").textContent = "";
+  $("#crowdDlg").showModal();
+});
+$("#crowdClose").addEventListener("click", () => $("#crowdDlg").close());
+$("#crowdBtns").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-level]");
+  if (!b || !crowdTarget) return;
+  const msg = $("#crowdMsg");
+  msg.textContent = "送信中…";
+  try {
+    const r = await fetch(CONFIG.WORKER + "/api/crowd", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ train: crowdTarget.tr, st: $("#crowdSt").value, level: Number(b.dataset.level), device: deviceId() }),
+    });
+    if (r.status === 429) { msg.textContent = "続けて投稿されています。少し待ってから、もう一度投稿してください。"; return; }
+    if (!r.ok) throw new Error(String(r.status));
+    msg.textContent = "投稿しました。ありがとうございます。";
+    await fetchCrowd();
+    render();
+    setTimeout(() => $("#crowdDlg").close(), 1200);
+  } catch { msg.textContent = "投稿できませんでした。電波のよい場所で、もう一度お試しください。"; }
+});
 
 // 乗る駅の選択肢(設定の読み込み後に作る)
 function buildOriginSelect() {
