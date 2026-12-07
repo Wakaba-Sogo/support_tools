@@ -6,7 +6,9 @@ const ALLOWED_ORIGINS = [
   "https://wakaba-sogo.github.io", // ← GitHub PagesのURLに書き換える
   "http://localhost:8000",              // ← ローカル確認用
 ];
-const TTL = { traffic: 20, config: 3600, dia: 1800, unkou: 60 }; // 秒
+const TTL = { traffic: 20, config: 3600, dia: 1800, unkou: 60, crowd: 15 }; // 秒
+// 混雑度の表示条件と投稿の制限。投稿が少ないうちは、MIN_POSTS を1にすると表示されやすくなる。
+const CROWD = { windowMin: 30, minPosts: 2, maxTrains: 30, sameSpotSec: 600, perDevicePerHour: 20, perIpPerHour: 200 };
 const UA = "tsugaku-navi/0.1 (school project; cached proxy)";
 
 class HttpError extends Error {
@@ -19,13 +21,14 @@ export default {
     if (origin && !ALLOWED_ORIGINS.includes(origin)) return json({ error: "forbidden" }, 403);
     const cors = {
       "Access-Control-Allow-Origin": origin || ALLOWED_ORIGINS[0],
-      "Access-Control-Allow-Methods": "GET, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type",
       "Vary": "Origin",
     };
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
-    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, cors);
-
     const { pathname } = new URL(request.url);
+    if (request.method === "POST" && pathname === "/api/crowd") return postCrowd(request, env, cors);
+    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, cors);
     let ttl, text;
     try {
       if (pathname === "/api/traffic") {
@@ -34,6 +37,13 @@ export default {
       } else if (pathname === "/api/config") {
         ttl = TTL.config;
         text = await cached(ctx, "config", ttl, loadConfig);
+      } else if (pathname === "/api/crowd") {
+        const ids = [...new Set((new URL(request.url).searchParams.get("trains") || "").split(",").filter(Boolean))].sort();
+        if (ids.length === 0 || ids.length > CROWD.maxTrains || !ids.every((id) => /^[0-9A-Za-z]{1,8}$/.test(id))) {
+          return json({ error: "bad_request" }, 400, cors);
+        }
+        ttl = TTL.crowd;
+        text = await cached(ctx, `crowd-${ids.join("_")}`, ttl, () => loadCrowd(env, ids));
       } else if (pathname === "/api/unkou") {
         ttl = TTL.unkou;
         text = await cached(ctx, "unkou", ttl, loadUnkou);
@@ -122,6 +132,60 @@ async function loadUnkou() {
   }
 
   return JSON.stringify({ keio: senku["1"] || null, inokashira: senku["2"] || null, messages, raw: { pub, pub2 } });
+}
+
+// 混雑度: 直近 windowMin 分の投稿を、列車ごと・駅ごとに中央値でまとめる。
+// 投稿が minPosts 件に満たないものは ok:false で返す(画面ではデータなし扱い)。
+async function loadCrowd(env, trains) {
+  const since = Math.floor(Date.now() / 1000) - CROWD.windowMin * 60;
+  const marks = trains.map(() => "?").join(",");
+  const { results } = await env.DB.prepare(`SELECT train, st, level FROM posts WHERE created > ? AND train IN (${marks})`)
+    .bind(since, ...trains).all();
+  const acc = {};
+  for (const r of results) ((acc[r.train] ||= {})[r.st] ||= []).push(r.level);
+  const out = {};
+  for (const [tr, byStation] of Object.entries(acc)) {
+    out[tr] = {};
+    for (const [st, lv] of Object.entries(byStation)) {
+      lv.sort((a, b) => a - b);
+      const n = lv.length;
+      const m = n % 2 ? lv[(n - 1) / 2] : Math.round((lv[n / 2 - 1] + lv[n / 2]) / 2);
+      out[tr][st] = { m, n, ok: n >= CROWD.minPosts };
+    }
+  }
+  return JSON.stringify(out);
+}
+
+async function shortHash(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].slice(0, 8).map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+// 混雑度の投稿。ログインなし。同じ端末が同じ列車・同じ駅に10分以内に続けて投稿することと、投稿しすぎることを止める。
+async function postCrowd(request, env, cors) {
+  if (!env.DB) return json({ error: "not_configured" }, 503, cors);
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "bad_request" }, 400, cors); }
+  const train = String(b.train || ""), st = String(b.st || ""), device = String(b.device || ""), level = Number(b.level);
+  if (!/^[0-9A-Za-z]{1,8}$/.test(train) || !/^\d{1,3}$/.test(st) || !/^[0-9a-fA-F-]{16,64}$/.test(device)
+      || !Number.isInteger(level) || level < 1 || level > 5) {
+    return json({ error: "bad_request" }, 400, cors);
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const ipKey = `i:${await shortHash(request.headers.get("CF-Connecting-IP") || "")}`;
+  const spotKey = `s:${device}:${train}:${st}`, devKey = `d:${device}`;
+  const count = async (k, sec) => (await env.DB.prepare("SELECT COUNT(*) AS c FROM rate WHERE k = ? AND ts > ?").bind(k, now - sec).first()).c;
+  if (await count(spotKey, CROWD.sameSpotSec) >= 1) return json({ error: "too_soon" }, 429, cors);
+  if (await count(devKey, 3600) >= CROWD.perDevicePerHour || await count(ipKey, 3600) >= CROWD.perIpPerHour) {
+    return json({ error: "too_many" }, 429, cors);
+  }
+  const addRate = (k) => env.DB.prepare("INSERT INTO rate (k, ts) VALUES (?, ?)").bind(k, now);
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO posts (train, st, level, created) VALUES (?, ?, ?, ?)").bind(train, st, level, now),
+    addRate(spotKey), addRate(devKey), addRate(ipKey),
+    env.DB.prepare("DELETE FROM rate WHERE ts < ?").bind(now - 3600),
+  ]);
+  return json({ ok: true }, 200, cors);
 }
 
 function json(obj, status = 200, headers = {}) {
