@@ -106,9 +106,11 @@ const CONFIG = {
   WALK_MIN: 10,   // 駅から校門までの徒歩(分)
   BUFFER_MIN: 3,  // 靴の履き替え・教室移動の余裕(分)
   // 乗り換えに使う駅(駅名で指定。別路線の合流や、優等種別との待ち合わせがある駅)
-  // 値は乗り換えに見込む最小時間(分)。調布(上り→下り)は3分、ほかは対面乗り換えなので0分
+  // 値は、同じ方向に乗り継ぐときの最小乗り換え時間(分)。すべて対面乗り換えなので0分
   // 笹塚の「塚」の字に注意。点がある方が正式。
-  HUBS: { "笹塚": 0, "桜上水": 0, "つつじヶ丘": 0, "調布": 3, "府中": 0, "高幡不動": 0, "北野": 0, "京王多摩センター": 0 },
+  HUBS: { "笹塚": 0, "桜上水": 0, "つつじヶ丘": 0, "調布": 0, "府中": 0, "高幡不動": 0, "北野": 0, "京王多摩センター": 0 },
+  // 進行方向が逆になる乗り換え(上り→下り、下り→上り)を許す駅と、そのときの最小乗り換え時間(分)。ここにない駅では逆方向への乗り換えは認めない。
+  REVERSE_MIN: { "調布": 3 },
   // 対象外にする駅(乗る駅のメニューにも出さない)
   MAX_TRIPS: 3, // 乗る列車の最大数(3なら、乗り換え2回まで)
   EXCLUDED_NAMES: ["府中競馬正門前", "多摩動物公園"],
@@ -542,11 +544,12 @@ function findJourneys(trains, dias, o) {
     const best = new Map();
     let frontier = [];
 
-    const scan = (r, i, legs, prevDir, transferSt, allowFlipAtTransfer) => {
+    const scan = (r, i, legs, prevDir, transferSt) => {
+      // 逆方向への乗り換えは、REVERSE_MIN に載っている駅(調布)でだけ許す
+      const canFlip = !transferSt || transferSt === chofuSt;
       for (let j = i + 1; j < r.list.length; j++) {
         const st = r.list[j].st;
         const dNow = dirOf(r.list, i, j);
-        const canFlip = !transferSt || transferSt === chofuSt || allowFlipAtTransfer;
         if (!canFlip && prevDir && dNow && dNow !== prevDir) continue;
         const arr = r.list[j].arr;
         const path = [...legs, leg(r, i, j)];
@@ -555,35 +558,39 @@ function findJourneys(trains, dias, o) {
             goal = { arr, legs: path };
           }
         } else if (hubMap.has(st)) {
-          const isEndHere = j === r.list.length - 1;
-          if (!best.has(st) || arr < best.get(st) || isEndHere) {
-            if (!best.has(st) || arr < best.get(st)) best.set(st, arr);
+          if (!best.has(st) || arr < best.get(st)) {
+            best.set(st, arr);
             frontier.push({
               st,
               arr,
               legs: path,
               r,
               dir: dNow || prevDir,
-              atTerminus: isEndHere,
             });
           }
         }
       }
     };
 
-    scan(r1, io, [], 0, null, false);
+    scan(r1, io, [], 0, null);
 
     for (let trip = 2; trip <= CONFIG.MAX_TRIPS && frontier.length; trip++) {
       const cur = frontier;
       frontier = [];
       for (const f of cur) {
         if (f.arr !== best.get(f.st)) continue;
-        const minT = hubMap.get(f.st).min * 60;
+        const hub = hubMap.get(f.st);
         for (const r of recs) {
           if (r === f.r) continue;
           const i = r.idx.get(f.st);
-          if (i === undefined || i >= r.list.length - 1 || r.list[i].dep < f.arr + minT) continue;
-          scan(r, i, f.legs, f.dir, f.st, f.atTerminus);
+          if (i === undefined || i >= r.list.length - 1) continue;
+          // 乗り継ぐ列車の進行方向が、いま乗ってきた方向と逆かどうかで、乗り換え時間を変える
+          const nd = dirOf(r.list, i, i + 1);
+          const reverse = f.dir && nd && nd !== f.dir;
+          if (reverse && !(hub.name in CONFIG.REVERSE_MIN)) continue; // 調布以外では逆方向へ乗り換えない
+          const minT = (reverse ? CONFIG.REVERSE_MIN[hub.name] : hub.min) * 60;
+          if (r.list[i].dep < f.arr + minT) continue;
+          scan(r, i, f.legs, f.dir, f.st);
         }
       }
     }
@@ -630,7 +637,7 @@ function journeyBoard(judge, limit) {
     ? `<ul>${list.map((j, i) => journeyRow(j, i === 0, judge, limit, showLast && j === lastOk)).join("")}</ul>`
     : `<p class="empty">いま探せる範囲に、${esc(CONFIG.STATION.name)}駅に行ける列車は見つかりません。</p>`;
   const note = `<p class="note">いま走っている列車と、運用表から分かる折り返し予定の列車(「折り返し予定」と表示)から探しています。折り返し予定の列車は、運用表が実際と違う場合があります。
-    乗り換えは${esc(hubList().map((h) => h.name).join("・"))}の各駅で、最大2回まで乗り換えられます(調布は3分以上、ほかの駅は対面乗り換えとして同じホームでの乗り継ぎを想定)。JRなど京王線以外からの乗り換えには対応していません。</p>`;
+    乗り換えは${esc(hubList().map((h) => h.name).join("・"))}の各駅で、最大2回まで乗り換えられます(調布で逆方向に乗り換えるときだけ3分以上を見込み、それ以外は対面乗り換えを想定。調布以外で逆方向へ戻る乗り換えはしません)。JRなど京王線以外からの乗り換えには対応していません。</p>`;
   return `<section class="board">${head}${body}${note}</section>`;
 }
 
