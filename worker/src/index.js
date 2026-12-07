@@ -28,6 +28,7 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
     const { pathname } = new URL(request.url);
     if (request.method === "POST" && pathname === "/api/crowd") return postCrowd(request, env, cors);
+    if (request.method === "POST" && pathname.startsWith("/api/crowd/")) return manageCrowd(request, env, cors, pathname);
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, cors);
     let ttl, text;
     try {
@@ -139,6 +140,9 @@ async function loadCrowd(env, trains) {
   return JSON.stringify(out);
 }
 
+// 投稿者本人かどうかを調べるための、端末番号のハッシュ(元の端末番号には戻せない)
+const ownerOf = (device) => shortHash(`o:${device}`);
+
 async function shortHash(text) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].slice(0, 8).map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -164,11 +168,59 @@ async function postCrowd(request, env, cors) {
   }
   const addRate = (k) => env.DB.prepare("INSERT INTO rate (k, ts) VALUES (?, ?)").bind(k, now);
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO posts (train, st, level, created) VALUES (?, ?, ?, ?)").bind(train, st, level, now),
+    env.DB.prepare("INSERT INTO posts (train, st, level, created, owner) VALUES (?, ?, ?, ?, ?)").bind(train, st, level, now, await ownerOf(device)),
     addRate(spotKey), addRate(devKey), addRate(ipKey),
     env.DB.prepare("DELETE FROM rate WHERE ts < ?").bind(now - 3600),
   ]);
   return json({ ok: true }, 200, cors);
+}
+
+// 投稿の一覧と削除。本人は自分の投稿(device で判断)、管理人は ADMIN_TOKEN を送れば全員の投稿を扱える。
+//   POST /api/crowd/mine   {device}        自分の直近24時間の投稿
+//   POST /api/crowd/all    {token}         管理人: 直近7日の全員の投稿(最大100件)
+//   POST /api/crowd/delete {id, device|token}
+// ADMIN_TOKEN は、Cloudflare の Worker の「変数とシークレット」に、シークレットとして登録する。未登録なら管理人機能は使えない。
+async function manageCrowd(request, env, cors, pathname) {
+  if (!env.DB) return json({ error: "not_configured" }, 503, cors);
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "bad_request" }, 400, cors); }
+  const now = Math.floor(Date.now() / 1000);
+  const device = String(b.device || ""), token = String(b.token || "");
+  let admin = false;
+  if (token) {
+    const failKey = `f:${await shortHash(request.headers.get("CF-Connecting-IP") || "")}`;
+    const fails = (await env.DB.prepare("SELECT COUNT(*) AS c FROM rate WHERE k = ? AND ts > ?").bind(failKey, now - 3600).first()).c;
+    if (fails >= 10) return json({ error: "too_many" }, 429, cors);
+    admin = !!env.ADMIN_TOKEN && (await shortHash(token)) === (await shortHash(env.ADMIN_TOKEN));
+    if (!admin) {
+      await env.DB.prepare("INSERT INTO rate (k, ts) VALUES (?, ?)").bind(failKey, now).run();
+      return json({ error: "forbidden" }, 403, cors);
+    }
+  }
+  const owner = /^[0-9a-fA-F-]{16,64}$/.test(device) ? await ownerOf(device) : null;
+
+  if (pathname === "/api/crowd/mine") {
+    if (!owner) return json({ error: "bad_request" }, 400, cors);
+    const { results } = await env.DB.prepare("SELECT id, train, st, level, created FROM posts WHERE owner = ? AND created > ? ORDER BY created DESC LIMIT 50")
+      .bind(owner, now - 86400).all();
+    return json({ posts: results }, 200, cors);
+  }
+  if (pathname === "/api/crowd/all") {
+    if (!admin) return json({ error: "forbidden" }, 403, cors);
+    const { results } = await env.DB.prepare("SELECT id, train, st, level, created FROM posts WHERE created > ? ORDER BY created DESC LIMIT 100")
+      .bind(now - 7 * 86400).all();
+    return json({ posts: results }, 200, cors);
+  }
+  if (pathname === "/api/crowd/delete") {
+    const id = Number(b.id);
+    if (!Number.isInteger(id)) return json({ error: "bad_request" }, 400, cors);
+    if (!admin && !owner) return json({ error: "forbidden" }, 403, cors);
+    const res = admin
+      ? await env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(id).run()
+      : await env.DB.prepare("DELETE FROM posts WHERE id = ? AND owner = ?").bind(id, owner).run();
+    return json({ deleted: res.meta.changes }, 200, cors);
+  }
+  return json({ error: "not_found" }, 404, cors);
 }
 
 function json(obj, status = 200, headers = {}) {
