@@ -114,6 +114,7 @@ footer a{color:var(--sub)}
     <p><a href="#" id="adminLink">管理者</a></p>
     <p>学校の探究活動で作られた非公式ツールです。京王電鉄とは関係ありません。運行の最新情報は、京王電鉄の公式サイトやアプリで確認してください。</p>
     <p>折り返し列車の予測に用いる運用表は公式のものではなく、誤りを含む場合があります。運用表の内容を、京王電鉄などに問い合わせることはお控えください。</p>
+    <p>混雑度は利用者の匿名の投稿をまとめたもので、実際の混雑と違う場合があります。投稿には、列車・駅・混雑度・投稿時刻と、端末のランダムな番号から作った識別用の値だけが保存されます(名前・位置情報・個人情報は保存しません)。投稿は、画面上部の「混雑の投稿を管理」から本人が削除できます。</p>
   </footer>
 </main>
 
@@ -129,6 +130,7 @@ footer a{color:var(--sub)}
   <label for="crowdSt">どの駅を出たあとの混み具合ですか</label>
   <select id="crowdSt"></select>
   <div class="lvbtns" id="crowdBtns"></div>
+  <p class="sub">投稿は匿名です。名前や位置情報は保存されません。</p>
   <p class="sub" id="crowdMsg" role="status"></p>
   <button type="button" class="closebtn" id="crowdClose">閉じる</button>
 </dialog>
@@ -472,9 +474,11 @@ async function refresh() {
         if (!stop) return null;
         const sched = arrT(stop);
         const delay = parseInt(t.dl, 10) || 0;
-        return { ...t, ki: t.predicted ? deriveKi(stops) : t.ki, sched, delay, eta: sched + delay * 60 };
+        const sts = stops.filter((x) => x.pa === "1").map((x) => x.st); // 停まる駅の並び(混雑度の探索・投稿に使う)
+        return { ...t, ki: t.predicted ? deriveKi(stops) : t.ki, sched, delay, eta: sched + delay * 60, sts, ti: sts.indexOf(CONFIG.STATION.st) };
       }).filter((t) => t && t.ki && t.eta - now > -90 && t.eta - now < 100 * 60)
         .sort((a, b) => a.eta - b.eta);
+      await fetchCrowd();
     } else {
       state.trains = [];
       state.journeys = findJourneys(candidates, dias, origin);
@@ -745,7 +749,7 @@ function journeyRow(j, first, judge, limit, isLast) {
 }
 
 /* ===== 列車の混雑度 ===== */
-// 乗る駅の発車時の混雑度を探す。なければ、その列車の手前の駅の情報を使う(2件以上の投稿があるものだけ)(現在は1件でも表示されるようにしている)。
+// 乗る駅の発車時の混雑度を探す。なければ、その列車の手前の駅の情報を使う(2件以上の投稿があるものだけ)(現在は1件でも表示されるように設定中)。
 function crowdHtml(l, prefix) {
   let body = `<span class="sub">混雑: データなし</span>`;
   const byStation = state.crowd[l.t.tr];
@@ -753,18 +757,24 @@ function crowdHtml(l, prefix) {
     for (let k = l.i; k >= 0; k--) {
       const e = byStation[l.sts[k]];
       if (!e || !e.ok) continue;
-      const where = k === l.i ? "" : `・${stationName(l.sts[k])}発車時`;
+      const where = k === l.i && !l.showWhere ? "" : `・${stationName(l.sts[k])}発車時`;
       body = `<span class="lv lv${e.m}">混雑: ${esc(CONFIG.CROWD[e.m])}</span><span class="sub">(${e.n}件${esc(where)})</span>`;
       break;
     }
   }
   // 投稿画面に渡す内容: 列車番号、この区間で乗っている間に発車する駅、初めに選んでおく駅
-  const target = { tr: l.t.tr, sts: l.sts.slice(l.i, l.j), from: l.sts[l.i] };
+  const target = { tr: l.t.tr, sts: l.sts.slice(l.postFrom ?? l.i, l.j), from: l.sts[l.i] };
   return `<span class="crowd">${esc(prefix)}${body}<button type="button" class="postbtn" data-crowd="${esc(JSON.stringify(target))}">投稿</button></span>`;
 }
 
+// 若葉台に着く列車を、乗り換え探索の「区間」と同じ形にする。直前の駅を出たあとの混雑度を見る。
+// 投稿では、若葉台の手前8駅までを選べて、初めは直前の駅が選ばれる。
+const arrivalLeg = (t) => ({ t, sts: t.sts, i: t.ti - 1, j: t.ti, postFrom: Math.max(0, t.ti - 8), showWhere: true });
+
 async function fetchCrowd() {
-  const ids = [...new Set((state.journeys || []).flatMap((j) => j.legs.map((l) => l.t.tr)))].slice(0, 30);
+  // 表示している列車(乗り換え探索の結果、または若葉台に着く各方向の先頭5本)の混雑度をまとめて取る
+  const shown = DIRS.flatMap((d) => (state.trains || []).filter((t) => t.ki === d.ki && t.ti > 0).slice(0, 5)).map((t) => t.tr);
+  const ids = [...new Set([...(state.journeys || []).flatMap((j) => j.legs.map((l) => l.t.tr)), ...shown])].slice(0, 30);
   if (!ids.length) return;
   try { state.crowd = await api(`/api/crowd?trains=${ids.map(encodeURIComponent).join(",")}`); }
   catch { /* 取得できなければ前回の内容のまま。なければデータなし表示になる */ }
@@ -889,6 +899,7 @@ function rowHtml(t, first, judge, limit) {
     <span><span class="dest">${esc(dest)}</span>${badge}</span>
     <span class="eta" data-eta="${t.eta}"></span>
     <span class="meta">${esc(CONFIG.STATION.name)}着 ${fmtHM(t.eta)} ${delay}${esc(where)}</span>
+    ${t.ti > 0 ? `<span class="meta">${crowdHtml(arrivalLeg(t), "")}</span>` : ""}
   </li>`;
 }
 
