@@ -66,6 +66,7 @@ ul{list-style:none; margin:0; padding:0}
 .empty{padding:16px 14px; color:var(--sub)}
 footer{font-size:12px; color:var(--sub); margin-top:24px}
 .toplink{margin:0 0 12px}
+.toplink a,.toplink button{font:inherit; cursor:pointer; background:transparent}
 .toplink a{display:inline-block; padding:6px 14px; color:var(--blue); font-size:14px; font-weight:700; text-decoration:none; border:1px solid var(--blue); border-radius:99px}
 .field{margin-bottom:10px}
 .chips{display:flex; gap:4px}
@@ -87,13 +88,18 @@ dialog h2{margin-bottom:8px}
 .lvbtns{display:grid; gap:8px; margin:12px 0}
 .lvbtns button, .closebtn{font:inherit; padding:10px 12px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px; cursor:pointer; text-align:left}
 .closebtn{width:100%; text-align:center}
+.mypost{display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--line); font-size:14px}
+.mypost:first-child{border-top:0}
+.mypost button{font:inherit; font-size:12px; padding:2px 10px; color:var(--ng); background:transparent; border:1px solid var(--ng); border-radius:99px; cursor:pointer}
+footer a{color:var(--sub)}
 .board .note{margin:0; padding:10px 14px; border-top:1px solid var(--line); font-size:13px; color:var(--sub)}
 </style>
 </head>
 <body>
 <main>
   <h1>若葉台駅 登校ナビ</h1>
-  <p class="toplink"><a id="delayLink" target="_blank" rel="noopener noreferrer">遅延証明書はこちら(京王電鉄)</a></p>
+  <p class="toplink"><a id="delayLink" target="_blank" rel="noopener noreferrer">遅延証明書はこちら(京王電鉄)</a>
+    <button type="button" id="myPosts">混雑の投稿を管理</button></p>
 
   <div class="field"><label for="origin">乗る駅</label><select id="origin"></select></div>
   <div class="field"><label for="pattern">あなたの登校時刻</label><select id="pattern"></select></div>
@@ -105,10 +111,18 @@ dialog h2{margin-bottom:8px}
 
   <footer>
     <p id="updated">更新を待っています…</p>
+    <p><a href="#" id="adminLink">管理者</a></p>
     <p>学校の探究活動で作られた非公式ツールです。京王電鉄とは関係ありません。運行の最新情報は、京王電鉄の公式サイトやアプリで確認してください。</p>
     <p>折り返し列車の予測に用いる運用表は公式のものではなく、誤りを含む場合があります。運用表の内容を、京王電鉄などに問い合わせることはお控えください。</p>
   </footer>
 </main>
+
+<dialog id="myDlg" aria-labelledby="myTitle">
+  <h2 id="myTitle">自分の投稿</h2>
+  <ul id="myList"></ul>
+  <p class="sub" id="myMsg" role="status"></p>
+  <button type="button" class="closebtn" id="myClose">閉じる</button>
+</dialog>
 
 <dialog id="crowdDlg" aria-labelledby="crowdTitle">
   <h2 id="crowdTitle">混雑度を投稿</h2>
@@ -796,6 +810,51 @@ $("#crowdBtns").addEventListener("click", async (e) => {
     render();
     setTimeout(() => $("#crowdDlg").close(), 1200);
   } catch { msg.textContent = "投稿できませんでした。電波のよい場所で、もう一度お試しください。"; }
+});
+
+/* ===== 投稿の管理(本人は自分の投稿、管理者は全員の投稿を削除できる) ===== */
+const adminToken = () => store.get("admintoken", "");
+const postApi = (path, body) => fetch(CONFIG.WORKER + path, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+}).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json(); });
+const whenFmt = new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+async function loadMyPosts() {
+  const admin = !!adminToken();
+  $("#myTitle").textContent = admin ? "全員の投稿(管理者)" : "自分の投稿";
+  $("#myMsg").textContent = "";
+  try {
+    const res = await postApi(admin ? "/api/crowd/all" : "/api/crowd/mine", admin ? { token: adminToken() } : { device: deviceId() });
+    $("#myList").innerHTML = res.posts.length
+      ? res.posts.map((p) => `<li class="mypost"><span>${esc(whenFmt.format(new Date(p.created * 1000)))} 列車${esc(p.train)}・${esc(stationName(p.st))}駅発車後<br>
+          <span class="lv lv${p.level}">${esc(CONFIG.CROWD[p.level])}</span></span>
+          <button type="button" data-del="${p.id}">削除</button></li>`).join("")
+      : "";
+    if (!res.posts.length) $("#myMsg").textContent = admin ? "直近7日の投稿はありません。" : "直近24時間の自分の投稿はありません。";
+  } catch (e) {
+    $("#myList").innerHTML = "";
+    if (admin && e.message === "403") { store.set("admintoken", ""); $("#myMsg").textContent = "管理者トークンが正しくないため、管理者モードを解除しました。"; }
+    else $("#myMsg").textContent = "読み込めませんでした。電波のよい場所で、もう一度お試しください。";
+  }
+}
+$("#myPosts").addEventListener("click", () => { $("#myDlg").showModal(); $("#myList").innerHTML = ""; $("#myMsg").textContent = "読み込み中…"; loadMyPosts(); });
+$("#myClose").addEventListener("click", () => $("#myDlg").close());
+$("#myList").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-del]");
+  if (!b || !confirm("この投稿を削除しますか?")) return;
+  try {
+    await postApi("/api/crowd/delete", { id: Number(b.dataset.del), ...(adminToken() ? { token: adminToken() } : { device: deviceId() }) });
+    await loadMyPosts();
+    await fetchCrowd();
+    render();
+  } catch { $("#myMsg").textContent = "削除できませんでした。"; }
+});
+// 管理者: トークンを入れると、このブラウザで管理者モードになる(もう一度押すと解除)
+$("#adminLink").addEventListener("click", (e) => {
+  e.preventDefault();
+  if (adminToken()) { if (confirm("管理者モードを解除しますか?")) store.set("admintoken", ""); return; }
+  const t = prompt("管理者トークンを入力してください");
+  if (t && t.trim()) { store.set("admintoken", t.trim()); $("#myPosts").click(); }
 });
 
 // 乗る駅の選択肢(設定の読み込み後に作る)
