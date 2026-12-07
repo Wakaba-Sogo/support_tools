@@ -72,6 +72,7 @@ footer{font-size:12px; color:var(--sub); margin-top:24px}
 .alert b{display:block; font-size:16px}
 .alert.ok{background:var(--ok-bg); color:var(--ok)}
 .alert.ok b{font-size:14px}
+.alert a{color:inherit; font-weight:700; text-decoration:underline}
 .crowd{margin-right:12px; white-space:nowrap}
 .lv{font-weight:700}
 .lv1,.lv2{color:var(--ok)}
@@ -144,6 +145,7 @@ const CONFIG = {
   JYOKYO: { jyokyo_1: "概ね平常運行", jyokyo_2: "運転見合わせ", jyokyo_3: "一部運転見合わせ", jyokyo_4: "遅れています" },
   // 混雑度の5段階(1=いちばん空いている)
   CROWD: ["", "とても空いている", "空いている", "ふつう", "混んでいる", "とても混んでいる"],
+  UNKOU_PAGE: "https://www.keio.co.jp/unkou/unkou_pc.html", // 京王電鉄の公式の運行情報ページ(リンク先)
   UNYOU_URL: "data/unyou.json", // 列車運用(どの列車が次にどの列車になるか)
   HOLIDAYS_URL: "https://holidays-jp.github.io/api/v1/date.json", // 祝日の一覧(取得できなければ土日のみ休日扱い)
   REFRESH_MS: 20000,                 // 通常の更新間隔
@@ -486,7 +488,7 @@ function render() {
     const normal = u.keio === "jyokyo_1";
     $("#unkou").innerHTML = `<div class="alert ${normal ? "ok" : ""}" role="${normal ? "status" : "alert"}"><b>京王線: ${esc(CONFIG.JYOKYO[u.keio] || "運行状況をご確認ください")}</b>${
       (u.messages || []).map((m) => `<div>${esc(m)}</div>`).join("")
-    }</div>`;
+    }<div><a href="${esc(CONFIG.UNKOU_PAGE)}" target="_blank" rel="noopener noreferrer">京王電鉄の公式の運行情報を見る(詳しい区間・再開の見込み)</a></div></div>`;
   } else $("#unkou").innerHTML = "";
 
   let notice = "";
