@@ -122,6 +122,7 @@ footer a{color:var(--sub)}
   <h2 id="myTitle">自分の投稿</h2>
   <ul id="myList"></ul>
   <p class="sub" id="myMsg" role="status"></p>
+  <button type="button" class="closebtn" id="rebuildBtn" hidden>基本データを再生成(管理者)</button>
   <button type="button" class="closebtn" id="myClose">閉じる</button>
 </dialog>
 
@@ -749,7 +750,7 @@ function journeyRow(j, first, judge, limit, isLast) {
 }
 
 /* ===== 列車の混雑度 ===== */
-// 乗る駅の発車時の混雑度を探す。なければ、その列車の手前の駅の情報を使う(2件以上の投稿があるものだけ)(現在は1件でも表示されるように設定中)。
+// 乗る駅の発車時の混雑度を探す。なければ、その列車の手前の駅の情報を使う(2件以上の投稿があるものだけ)(現在は1件でも表示されるよう設定中)。
 function crowdHtml(l, prefix) {
   let body = `<span class="sub">混雑: データなし</span>`;
   const byStation = state.crowd[l.t.tr];
@@ -832,6 +833,7 @@ const whenFmt = new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", month
 async function loadMyPosts() {
   const admin = !!adminToken();
   $("#myTitle").textContent = admin ? "全員の投稿(管理者)" : "自分の投稿";
+  $("#rebuildBtn").hidden = !admin;
   $("#myMsg").textContent = "";
   try {
     const res = await postApi(admin ? "/api/crowd/all" : "/api/crowd/mine", admin ? { token: adminToken() } : { device: deviceId() });
@@ -849,6 +851,14 @@ async function loadMyPosts() {
 }
 $("#myPosts").addEventListener("click", () => { $("#myDlg").showModal(); $("#myList").innerHTML = ""; $("#myMsg").textContent = "読み込み中…"; loadMyPosts(); });
 $("#myClose").addEventListener("click", () => $("#myDlg").close());
+$("#rebuildBtn").addEventListener("click", async () => {
+  if (!confirm("基本データを作り直しますか?")) return;
+  $("#myMsg").textContent = "作り直しています…";
+  try {
+    const r = await postApi("/api/crowd/rebuild", { token: adminToken() });
+    $("#myMsg").textContent = `作り直しました(投稿${r.posts}件から、基本データ${r.adopted}件)。`;
+  } catch { $("#myMsg").textContent = "作り直せませんでした。"; }
+});
 $("#myList").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-del]");
   if (!b || !confirm("この投稿を削除しますか?")) return;
