@@ -65,7 +65,8 @@ ul{list-style:none; margin:0; padding:0}
 .delay{color:var(--ng); font-weight:700}
 .empty{padding:16px 14px; color:var(--sub)}
 footer{font-size:12px; color:var(--sub); margin-top:24px}
-footer a{color:var(--blue)}
+.toplink{margin:0 0 12px}
+.toplink a{display:inline-block; padding:6px 14px; color:var(--blue); font-size:14px; font-weight:700; text-decoration:none; border:1px solid var(--blue); border-radius:99px}
 .field{margin-bottom:10px}
 .chips{display:flex; gap:4px}
 .badge.last{background:var(--blue); color:var(--card)}
@@ -92,6 +93,7 @@ dialog h2{margin-bottom:8px}
 <body>
 <main>
   <h1>若葉台駅 登校ナビ</h1>
+  <p class="toplink"><a id="delayLink" target="_blank" rel="noopener noreferrer">遅延証明書はこちら(京王電鉄)</a></p>
 
   <div class="field"><label for="origin">乗る駅</label><select id="origin"></select></div>
   <div class="field"><label for="pattern">あなたの登校時刻</label><select id="pattern"></select></div>
@@ -103,7 +105,6 @@ dialog h2{margin-bottom:8px}
 
   <footer>
     <p id="updated">更新を待っています…</p>
-    <p><a id="delayLink" target="_blank" rel="noopener noreferrer">京王電鉄の遅延証明書はこちら</a></p>
     <p>学校の探究活動で作られた非公式ツールです。京王電鉄とは関係ありません。運行の最新情報は、京王電鉄の公式サイトやアプリで確認してください。</p>
     <p>折り返し列車の予測に用いる運用表は公式のものではなく、誤りを含む場合があります。運用表の内容を、京王電鉄などに問い合わせることはお控えください。</p>
   </footer>
