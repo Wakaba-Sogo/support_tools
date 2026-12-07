@@ -750,7 +750,7 @@ function journeyRow(j, first, judge, limit, isLast) {
 }
 
 /* ===== 列車の混雑度 ===== */
-// 乗る駅の発車時の混雑度を探す。なければ、その列車の手前の駅の情報を使う(2件以上の投稿があるものだけ)(現在は1件でも表示されるよう設定中)。
+// 乗る駅の発車時の混雑度を探す。なければ、その列車の手前の駅の情報を使う(2件以上の投稿があるものだけ)。
 function crowdHtml(l, prefix) {
   let body = `<span class="sub">混雑: データなし</span>`;
   const byStation = state.crowd[l.t.tr];
