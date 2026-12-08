@@ -49,7 +49,8 @@ export default {
           return json({ error: "bad_request" }, 400, cors);
         }
         ttl = TTL.crowd;
-        text = await cached(ctx, `crowd-${ids.join("_")}`, ttl, () => loadCrowd(env, ids));
+        const dt = dayTypeOf(Math.floor(Date.now() / 1000), await getHolidays()).daytype;
+        text = await cached(ctx, `crowd-${dt}-${ids.join("_")}`, ttl, () => loadCrowd(env, ids, dt));
       } else if (pathname === "/api/unkou") {
         ttl = TTL.unkou;
         text = await cached(ctx, "unkou", ttl, loadUnkou);
@@ -125,7 +126,7 @@ async function loadUnkou() {
 
 // 混雑度: 直近 windowMin 分の投稿を、列車ごと・駅ごとに中央値でまとめる。
 // 投稿が minPosts 件に満たないものは ok:false で返す(画面ではデータなし扱い)。
-async function loadCrowd(env, trains) {
+async function loadCrowd(env, trains, daytype) {
   const since = Math.floor(Date.now() / 1000) - CROWD.windowMin * 60;
   const marks = trains.map(() => "?").join(",");
   const { results } = await env.DB.prepare(`SELECT train, st, level FROM posts WHERE created > ? AND train IN (${marks})`)
@@ -142,6 +143,16 @@ async function loadCrowd(env, trains) {
       out[tr][st] = { m, n, ok: n >= CROWD.minPosts };
     }
   }
+  // 基本データ(過去の投稿から作った目安)。今日の種別(平日/土休日)のものを、各駅の b として添える。
+  // base テーブルをまだ作っていない場合は、目安なしで返す。
+  try {
+    const { results: bases } = await env.DB.prepare(`SELECT train, st, level, n FROM base WHERE daytype = ? AND train IN (${marks})`)
+      .bind(daytype, ...trains).all();
+    for (const b of bases) {
+      const e = ((out[b.train] ||= {})[b.st] ||= { m: 0, n: 0, ok: false });
+      e.b = { m: b.level, n: b.n };
+    }
+  } catch { /* 目安なし */ }
   return JSON.stringify(out);
 }
 
@@ -180,24 +191,36 @@ async function postCrowd(request, env, cors) {
   return json({ ok: true }, 200, cors);
 }
 
+// 祝日の一覧(holidays-jp)。Worker の中で6時間ほど使い回す。取れなければ土日だけを休日にする。
+let holidayCache = { at: 0, set: new Set() };
+async function getHolidays() {
+  if (Date.now() - holidayCache.at < 6 * 3600e3) return holidayCache.set;
+  try {
+    const r = await fetch("https://holidays-jp.github.io/api/v1/date.json");
+    if (r.ok) holidayCache = { at: Date.now(), set: new Set(Object.keys(await r.json())) };
+    else holidayCache.at = Date.now() - 6 * 3600e3 + 10 * 60e3; // 失敗したら10分後にもう一度試す
+  } catch { holidayCache.at = Date.now() - 6 * 3600e3 + 10 * 60e3; }
+  return holidayCache.set;
+}
+// ある時刻(UNIX秒)が、平日ダイヤか土休日ダイヤか。日本時間で数え、0〜3時は前日の運行として扱う。
+function dayTypeOf(sec, holidays) {
+  let t = new Date((sec + 9 * 3600) * 1000);
+  if (t.getUTCHours() < 3) t = new Date(t.getTime() - 86400e3);
+  const ymd = t.toISOString().slice(0, 10), wd = t.getUTCDay();
+  return { ymd, daytype: wd === 0 || wd === 6 || holidays.has(ymd) ? "holiday" : "weekday" };
+}
+
 // 基本データを作り直す。過去 keepDays 日の投稿を「平日/土休日 × 列車 × 駅」でまとめ、条件を満たすものの中央値を base に入れる。
 // 日付は日本時間で数え、0〜3時の投稿は前日の運行として扱う。祝日は holidays-jp から取り、取れなければ土日だけを休日にする。
 async function rebuildBase(env) {
   const now = Math.floor(Date.now() / 1000);
   const { results } = await env.DB.prepare("SELECT train, st, level, created FROM posts WHERE created > ?")
     .bind(now - BASE.keepDays * 86400).all();
-  let holidays = new Set();
-  try {
-    const r = await fetch("https://holidays-jp.github.io/api/v1/date.json");
-    if (r.ok) holidays = new Set(Object.keys(await r.json()));
-  } catch { /* 祝日が取れなくても土日だけで作る */ }
+  const holidays = await getHolidays();
 
   const groups = new Map();
   for (const p of results) {
-    let t = new Date((p.created + 9 * 3600) * 1000);
-    if (t.getUTCHours() < 3) t = new Date(t.getTime() - 86400e3);
-    const ymd = t.toISOString().slice(0, 10), wd = t.getUTCDay();
-    const daytype = wd === 0 || wd === 6 || holidays.has(ymd) ? "holiday" : "weekday";
+    const { daytype, ymd } = dayTypeOf(p.created, holidays);
     const key = `${daytype}|${p.train}|${p.st}`;
     const g = groups.get(key) || { daytype, train: p.train, st: p.st, levels: [], days: new Set() };
     g.levels.push(p.level);
