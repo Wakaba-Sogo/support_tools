@@ -277,7 +277,9 @@ async function loadScheduleDays(env) {
   try {
     const from = ymdJst(Math.floor(Date.now() / 1000) - 86400);
     const { results } = await env.DB.prepare("SELECT date, name, patterns FROM special_days WHERE date >= ? ORDER BY date LIMIT 60").bind(from).all();
-    return JSON.stringify({ days: results.map((r) => ({ date: r.date, name: r.name, patterns: JSON.parse(r.patterns) })) });
+    // patterns 列には、{"p":[選択肢...],"note":"説明"} を入れる。説明を足す前の形(選択肢の配列だけ)も読める。
+    const parse = (t) => { const v = JSON.parse(t); return Array.isArray(v) ? { patterns: v, note: "" } : { patterns: v.p || [], note: v.note || "" }; };
+    return JSON.stringify({ days: results.map((r) => ({ date: r.date, name: r.name, ...parse(r.patterns) })) });
   } catch { return JSON.stringify({ days: [] }); } // 表をまだ作っていないときは、特別日程なし
 }
 
@@ -306,12 +308,13 @@ async function manageSchedule(request, env, cors, pathname) {
 
   if (pathname === "/api/schedule/save") {
     const name = String(b.name || "").trim().slice(0, 30);
+    const note = String(b.note || "").trim().slice(0, 300); // 概要・説明(任意)
     const raw = Array.isArray(b.patterns) ? b.patterns.slice(0, 8) : [];
     const patterns = raw
       .map((p) => ({ label: String((p && p.label) || "").trim().slice(0, 30), deadline: String((p && p.deadline) || "").trim() }))
       .filter((p) => p.label && TIME_RE.test(p.deadline));
     if (!name || patterns.length === 0 || patterns.length !== raw.length) return json({ error: "bad_request" }, 400, cors);
-    const json_ = JSON.stringify(patterns);
+    const json_ = JSON.stringify({ p: patterns, note });
     await env.DB.batch([
       ...dates.map((d) => env.DB.prepare("INSERT OR REPLACE INTO special_days (date, name, patterns, updated) VALUES (?, ?, ?, ?)").bind(d, name, json_, now)),
       env.DB.prepare("DELETE FROM special_days WHERE date < ?").bind(ymdJst(now - SPECIAL_KEEP_DAYS * 86400)), // 期限を過ぎたものは消す
