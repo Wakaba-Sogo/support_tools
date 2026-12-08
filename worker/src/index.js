@@ -9,9 +9,9 @@ const ALLOWED_ORIGINS = [
 const TTL = { traffic: 20, config: 3600, dia: 1800, unkou: 60, crowd: 15 }; // 秒
 // 混雑度の表示条件と投稿の制限。投稿が少ないうちは、MIN_POSTS を1にすると表示されやすくなる。
 // 基本データの採用条件: 同じ(平日/土休日, 列車, 駅)に、minPosts 件以上の投稿が、minDays 日以上にまたがってあること。
-const BASE = { minPosts: 5, minDays: 2, keepDays: 180 };
+const BASE = { minPosts: 1, minDays: 1, keepDays: 180 }; // 初期状態 minPosts: 5, minDays: 2
 const CROWD = { windowMin: 30, minPosts: 2, maxTrains: 30, sameSpotSec: 600, perDevicePerHour: 20, perIpPerHour: 200 };
-const UA = "tsugaku-navi/0.1 (school project; cached proxy)";
+const UA = "tsugaku-navi/0.1 (cached proxy)";
 
 class HttpError extends Error {
   constructor(status) { super(`upstream ${status}`); this.status = status; }
