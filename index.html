@@ -88,6 +88,8 @@ dialog h2{margin-bottom:8px}
 .lvbtns{display:grid; gap:8px; margin:12px 0}
 .lvbtns button, .closebtn{font:inherit; padding:10px 12px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px; cursor:pointer; text-align:left}
 .closebtn{width:100%; text-align:center}
+input[type=date],input[type=text],textarea{width:100%; font:inherit; padding:10px 12px; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:8px}
+#schedDlg .closebtn,#myDlg .closebtn{margin-top:8px}
 .mypost{display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--line); font-size:14px}
 .mypost:first-child{border-top:0}
 .mypost button{font:inherit; font-size:12px; padding:2px 10px; color:var(--ng); background:transparent; border:1px solid var(--ng); border-radius:99px; cursor:pointer}
@@ -118,10 +120,24 @@ footer a{color:var(--sub)}
   </footer>
 </main>
 
+<dialog id="schedDlg" aria-labelledby="schedTitle">
+  <h2 id="schedTitle">特別日程の管理(管理者)</h2>
+  <p class="sub">試験・体育祭・文化祭など、通常と登校時刻が違う日を登録します。登録した日は、通常の選択肢の代わりに、ここで入れた選択肢が表示されます。</p>
+  <ul id="schedList"></ul>
+  <div class="field"><label for="schedDate">日付</label><input type="date" id="schedDate"></div>
+  <div class="field"><label for="schedName">名前(例: 期末試験)</label><input type="text" id="schedName" maxlength="30"></div>
+  <div class="field"><label for="schedPats">登校時刻の選択肢(1行に1つ。「名前 時刻」の形)</label>
+    <textarea id="schedPats" rows="4" placeholder="1・2年生 8:50&#10;3年生 9:10"></textarea></div>
+  <button type="button" class="closebtn" id="schedSave">保存</button>
+  <p class="sub" id="schedMsg" role="status"></p>
+  <button type="button" class="closebtn" id="schedClose">閉じる</button>
+</dialog>
+
 <dialog id="myDlg" aria-labelledby="myTitle">
   <h2 id="myTitle">自分の投稿</h2>
   <ul id="myList"></ul>
   <p class="sub" id="myMsg" role="status"></p>
+  <button type="button" class="closebtn" id="schedBtn" hidden>特別日程を管理(管理者)</button>
   <button type="button" class="closebtn" id="rebuildBtn" hidden>基本データを再生成(管理者)</button>
   <button type="button" class="closebtn" id="myClose">閉じる</button>
 </dialog>
@@ -267,7 +283,7 @@ function dataAgeSec(traffic) {
 }
 
 /* ===== 状態と表示 ===== */
-const state = { pattern: store.get("pattern", "g12"), origin: store.get("origin", CONFIG.STATION.st), cfg: null, trains: [], journeys: null, crowd: {}, unkou: null, unyou: null, holidays: null, ageSec: null, failed: false, fails: 0, paused: false, fetchedAt: null };
+const state = { patterns: CONFIG.PATTERNS, special: null, scheduleAt: 0, schedule: [], pattern: store.get("pattern", "g12"), origin: store.get("origin", CONFIG.STATION.st), cfg: null, trains: [], journeys: null, crowd: {}, unkou: null, unyou: null, holidays: null, ageSec: null, failed: false, fails: 0, paused: false, fetchedAt: null };
 
 /* ===== 運用データによる、折り返し列車の先読み ===== */
 async function loadUnyou() {
@@ -455,6 +471,7 @@ async function refresh() {
       };
       buildOriginSelect();
     }
+    if (Date.now() - state.scheduleAt > 5 * 60e3) await loadSchedule();
     // 運行情報は取れなくても列車表示は続ける(取れなかったときは前回の内容を残す)
     const [traffic, unkou] = await Promise.all([api("/api/traffic"), api("/api/unkou").catch(() => null)]);
     if (unkou) state.unkou = unkou;
@@ -497,12 +514,12 @@ async function refresh() {
 }
 
 function render() {
-  const pat = CONFIG.PATTERNS.find((p) => p.id === state.pattern) || CONFIG.PATTERNS[0];
+  const pat = state.patterns.find((p) => p.id === state.pattern) || state.patterns[0];
   const deadline = parseHM(pat.deadline);
   const limit = deadline - (CONFIG.WALK_MIN + CONFIG.BUFFER_MIN) * 60;
   const judge = nowSec() <= deadline; // 登校時刻を過ぎたら判定しない
 
-  $("#goal").innerHTML = `${esc(CONFIG.STATION.name)}駅に <b>${fmtHM(limit)}</b> までに着けば間に合います
+  $("#goal").innerHTML = `${state.special ? `<div class="sub"><b>特別日程: ${esc(state.special.name)}</b>(今日は通常と登校時刻が違います)</div>` : ""}${esc(CONFIG.STATION.name)}駅に <b>${fmtHM(limit)}</b> までに着けば間に合います
     <div class="sub">${pat.deadline} − 徒歩${CONFIG.WALK_MIN}分 − 余裕${CONFIG.BUFFER_MIN}分</div>`;
 
   // 京王線の運行情報。平常(jyokyo_1)のときは緑、それ以外は赤で表示する。取得できていないときは何も出さない。
@@ -846,6 +863,7 @@ async function loadMyPosts() {
   const admin = !!adminToken();
   $("#myTitle").textContent = admin ? "全員の投稿(管理者)" : "自分の投稿";
   $("#rebuildBtn").hidden = !admin;
+  $("#schedBtn").hidden = !admin;
   $("#myMsg").textContent = "";
   try {
     const res = await postApi(admin ? "/api/crowd/all" : "/api/crowd/mine", admin ? { token: adminToken() } : { device: deviceId() });
@@ -870,6 +888,58 @@ $("#rebuildBtn").addEventListener("click", async () => {
     const r = await postApi("/api/crowd/rebuild", { token: adminToken() });
     $("#myMsg").textContent = `作り直しました(投稿${r.posts}件から、基本データ${r.adopted}件)。`;
   } catch { $("#myMsg").textContent = "作り直せませんでした。"; }
+});
+
+/* ===== 特別日程の管理(管理者) ===== */
+// 「名前 時刻」を1行ずつ読む。名前と時刻の区切りは、空白・カンマ・読点のどれでもよい。
+function parseSchedLines(text) {
+  const out = [];
+  for (const line of text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    const m = /^(.+?)[\s,、]+(\d{1,2}:\d{2})\s*(まで)?$/.exec(line);
+    if (!m) return null;
+    out.push({ label: m[1].trim(), deadline: m[2] });
+  }
+  return out.length ? out : null;
+}
+function renderSchedList() {
+  const upcoming = state.schedule.filter((d) => d.date >= jstDate());
+  $("#schedList").innerHTML = upcoming.length
+    ? upcoming.map((d) => `<li class="mypost"><span>${esc(d.date)} ${esc(d.name)}<br><span class="sub">${esc(d.patterns.map((p) => `${p.label} ${p.deadline}`).join(" / "))}</span></span>
+        <span><button type="button" data-sedit="${esc(d.date)}">編集</button> <button type="button" data-sdel="${esc(d.date)}">削除</button></span></li>`).join("")
+    : `<li class="sub">これから先の特別日程は登録されていません。</li>`;
+}
+async function openSched() {
+  $("#schedMsg").textContent = "";
+  $("#schedDlg").showModal();
+  await loadSchedule(true);
+  renderSchedList();
+}
+$("#schedBtn").addEventListener("click", openSched);
+$("#schedClose").addEventListener("click", () => $("#schedDlg").close());
+$("#schedList").addEventListener("click", async (e) => {
+  const ed = e.target.closest("[data-sedit]"), del = e.target.closest("[data-sdel]");
+  if (ed) {
+    const d = state.schedule.find((x) => x.date === ed.dataset.sedit);
+    if (!d) return;
+    $("#schedDate").value = d.date; $("#schedName").value = d.name;
+    $("#schedPats").value = d.patterns.map((p) => `${p.label} ${p.deadline}`).join("\n");
+  } else if (del && confirm(`${del.dataset.sdel} の特別日程を削除しますか?`)) {
+    try {
+      await postApi("/api/schedule/delete", { token: adminToken(), date: del.dataset.sdel });
+      await loadSchedule(true); renderSchedList(); $("#schedMsg").textContent = "削除しました。";
+    } catch { $("#schedMsg").textContent = "削除できませんでした。"; }
+  }
+});
+$("#schedSave").addEventListener("click", async () => {
+  const date = $("#schedDate").value, name = $("#schedName").value.trim(), patterns = parseSchedLines($("#schedPats").value);
+  if (!date || !name) { $("#schedMsg").textContent = "日付と名前を入れてください。"; return; }
+  if (!patterns) { $("#schedMsg").textContent = "選択肢は、1行に「名前 時刻」(例: 1・2年生 8:50)の形で入れてください。"; return; }
+  $("#schedMsg").textContent = "保存中…";
+  try {
+    await postApi("/api/schedule/save", { token: adminToken(), date, name, patterns });
+    await loadSchedule(true); renderSchedList();
+    $("#schedMsg").textContent = "保存しました。";
+  } catch { $("#schedMsg").textContent = "保存できませんでした。入力内容(日付・時刻の形)を確認してください。"; }
 });
 $("#myList").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-del]");
@@ -965,11 +1035,36 @@ function resume() {
   }, { passive: true }));
 document.addEventListener("visibilitychange", () => { if (!document.hidden) resume(); });
 
+/* ===== 登校時刻の選択肢と特別日程 ===== */
+// 特別日程の日は、管理者が登録した選択肢に置き換わる。通常の選択を上書きしないよう、保存先は別にする。
+function applyPatterns() {
+  const sp = state.special;
+  state.patterns = sp ? sp.patterns.map((p, i) => ({ id: `s${i}`, label: `${p.label}(${p.deadline}まで)`, deadline: p.deadline })) : CONFIG.PATTERNS;
+  const saved = store.get(sp ? "pattern_special" : "pattern", "");
+  state.pattern = state.patterns.some((p) => p.id === saved) ? saved : state.patterns[0].id;
+  const sel = $("#pattern");
+  sel.innerHTML = state.patterns.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("");
+  sel.value = state.pattern;
+}
+const jstDate = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+async function loadSchedule(fresh) {
+  state.scheduleAt = Date.now();
+  try {
+    const r = await api(fresh ? `/api/schedule?_=${Date.now()}` : "/api/schedule");
+    state.schedule = r.days || [];
+    const today = state.schedule.find((d) => d.date === jstDate()) || null;
+    const changed = JSON.stringify(today) !== JSON.stringify(state.special);
+    state.special = today;
+    if (changed) { applyPatterns(); render(); }
+  } catch { /* 取得できなければ、前回の内容のまま(なければ通常の選択肢) */ }
+}
+
 /* ===== 起動 ===== */
-const select = $("#pattern");
-select.innerHTML = CONFIG.PATTERNS.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join("");
-select.value = CONFIG.PATTERNS.some((p) => p.id === state.pattern) ? state.pattern : CONFIG.PATTERNS[0].id;
-select.addEventListener("change", () => { state.pattern = select.value; store.set("pattern", state.pattern); render(); });
+$("#pattern").addEventListener("change", () => {
+  state.pattern = $("#pattern").value;
+  store.set(state.special ? "pattern_special" : "pattern", state.pattern);
+  render();
+});
 $("#origin").addEventListener("change", (e) => {
   state.origin = e.target.value;
   store.set("origin", state.origin);
@@ -980,6 +1075,7 @@ $("#origin").addEventListener("change", (e) => {
 });
 
 $("#delayLink").href = CONFIG.DELAY_PAGE;
+applyPatterns();
 render();
 loop();
 setInterval(tick, 1000);
