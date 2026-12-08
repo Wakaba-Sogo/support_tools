@@ -88,6 +88,7 @@ dialog h2{margin-bottom:8px}
 .lvbtns{display:grid; gap:8px; margin:12px 0}
 .lvbtns button, .closebtn{font:inherit; padding:10px 12px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px; cursor:pointer; text-align:left}
 .closebtn{width:100%; text-align:center}
+.note-text{white-space:pre-wrap; margin-top:2px; color:var(--ink)}
 .wds label{display:inline-flex; align-items:center; gap:3px; margin:0 10px 0 0; font-size:14px; color:var(--ink)}
 .wds>label:first-child{display:block; margin:0 0 2px; font-size:13px; color:var(--sub)}
 input[type=date],input[type=text],textarea{width:100%; font:inherit; padding:10px 12px; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:8px}
@@ -132,6 +133,8 @@ footer a{color:var(--sub)}
   <div class="field"><label for="schedName">名前(例: 期末試験)</label><input type="text" id="schedName" maxlength="30"></div>
   <div class="field"><label for="schedPats">登校時刻の選択肢(1行に1つ。「名前 時刻」の形)</label>
     <textarea id="schedPats" rows="4" placeholder="1・2年生 8:50&#10;3年生 9:10"></textarea></div>
+  <div class="field"><label for="schedNote">概要・説明(任意。画面の上部に表示されます。300文字まで)</label>
+    <textarea id="schedNote" rows="3" maxlength="300" placeholder="例: 午前のみの日程です。持ち物: 筆記用具・学生証"></textarea></div>
   <button type="button" class="closebtn" id="schedSave">保存</button>
   <p class="sub" id="schedMsg" role="status"></p>
   <button type="button" class="closebtn" id="schedClose">閉じる</button>
@@ -523,7 +526,7 @@ function render() {
   const limit = deadline - (CONFIG.WALK_MIN + CONFIG.BUFFER_MIN) * 60;
   const judge = nowSec() <= deadline; // 登校時刻を過ぎたら判定しない
 
-  $("#goal").innerHTML = `${state.special ? `<div class="sub"><b>特別日程: ${esc(state.special.name)}</b>(今日は通常と登校時刻が違います)</div>` : ""}${esc(CONFIG.STATION.name)}駅に <b>${fmtHM(limit)}</b> までに着けば間に合います
+  $("#goal").innerHTML = `${state.special ? `<div class="sub"><b>特別日程: ${esc(state.special.name)}</b>(今日は通常と登校時刻が違います)</div>${state.special.note ? `<div class="sub note-text">${esc(state.special.note)}</div>` : ""}` : ""}${esc(CONFIG.STATION.name)}駅に <b>${fmtHM(limit)}</b> までに着けば間に合います
     <div class="sub">${pat.deadline} − 徒歩${CONFIG.WALK_MIN}分 − 余裕${CONFIG.BUFFER_MIN}分</div>`;
 
   // 京王線の運行情報。平常(jyokyo_1)のときは緑、それ以外は赤で表示する。取得できていないときは何も出さない。
@@ -909,9 +912,9 @@ function parseSchedLines(text) {
 function groupSchedule(days) {
   const groups = [];
   for (const d of days) {
-    const key = d.name + "|" + JSON.stringify(d.patterns), g = groups[groups.length - 1];
+    const key = d.name + "|" + JSON.stringify(d.patterns) + "|" + (d.note || ""), g = groups[groups.length - 1];
     if (g && g.key === key && Date.parse(d.date) - Date.parse(g.dates[g.dates.length - 1]) <= 4 * 86400e3) g.dates.push(d.date);
-    else groups.push({ key, name: d.name, patterns: d.patterns, dates: [d.date] });
+    else groups.push({ key, name: d.name, note: d.note || "", patterns: d.patterns, dates: [d.date] });
   }
   return groups;
 }
@@ -935,7 +938,7 @@ function renderSchedList() {
     ? schedGroups.map((g, i) => {
       const first = g.dates[0], last = g.dates[g.dates.length - 1];
       const when = g.dates.length === 1 ? first : `${first}〜${last}(${g.dates.length}日)`;
-      return `<li class="mypost"><span>${esc(when)} ${esc(g.name)}<br><span class="sub">${esc(g.patterns.map((p) => `${p.label} ${p.deadline}`).join(" / "))}</span></span>
+      return `<li class="mypost"><span>${esc(when)} ${esc(g.name)}<br><span class="sub">${esc(g.patterns.map((p) => `${p.label} ${p.deadline}`).join(" / "))}</span>${g.note ? `<br><span class="sub">説明: ${esc(g.note.length > 40 ? g.note.slice(0, 40) + "…" : g.note)}</span>` : ""}</span>
         <span><button type="button" data-sedit="${i}">編集</button> <button type="button" data-sdel="${i}">削除</button></span></li>`;
     }).join("")
     : `<li class="sub">これから先の特別日程は登録されていません。</li>`;
@@ -959,6 +962,7 @@ $("#schedList").addEventListener("click", async (e) => {
     const wds = new Set(g.dates.map((d) => new Date(`${d}T00:00:00Z`).getUTCDay()));
     document.querySelectorAll("#schedWds input").forEach((c) => { c.checked = wds.has(Number(c.value)); });
     $("#schedName").value = g.name;
+    $("#schedNote").value = g.note || "";
     $("#schedPats").value = g.patterns.map((p) => `${p.label} ${p.deadline}`).join("\n");
     $("#schedMsg").textContent = "内容を読み込みました。直して「保存」を押してください。";
   } else if (del) {
@@ -979,7 +983,7 @@ $("#schedSave").addEventListener("click", async () => {
   if (!patterns) { $("#schedMsg").textContent = "選択肢は、1行に「名前 時刻」(例: 1・2年生 8:50)の形で入れてください。"; return; }
   $("#schedMsg").textContent = "保存中…";
   try {
-    await postApi("/api/schedule/save", { token: adminToken(), dates, name, patterns });
+    await postApi("/api/schedule/save", { token: adminToken(), dates, name, note: $("#schedNote").value, patterns });
     // 編集で範囲を狭めたときは、外れた日を消す
     const removed = editingDates.filter((d) => !dates.includes(d));
     if (removed.length) await postApi("/api/schedule/delete", { token: adminToken(), dates: removed });
