@@ -19,7 +19,12 @@ class HttpError extends Error {
 
 export default {
   // 定期実行(Cloudflareの「Cron Triggers」に登録したとき)。基本データを作り直す。
-  async scheduled(event, env, ctx) { ctx.waitUntil(rebuildBase(env)); },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil((async () => {
+      await cleanupOld(env, true).catch(() => {});
+      await rebuildBase(env);
+    })());
+  },
 
   async fetch(request, env, ctx) {
     const origin = request.headers.get("Origin");
@@ -253,7 +258,22 @@ async function rebuildBase(env) {
 const ymdJst = (sec) => new Date((sec + 9 * 3600) * 1000).toISOString().slice(0, 10);
 const TIME_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
 
+// 古いデータの掃除。特別日程は、日付から SPECIAL_KEEP_DAYS 日過ぎたもの、投稿制限用の記録は1時間より古いものを消す。
+// 定期実行(all=true)のときは、基本データの集計に使わなくなった投稿(BASE.keepDays 日より前)も消す。
+const SPECIAL_KEEP_DAYS = 7;
+async function cleanupOld(env, all = false) {
+  const now = Math.floor(Date.now() / 1000);
+  const stmts = [
+    env.DB.prepare("DELETE FROM special_days WHERE date < ?").bind(ymdJst(now - SPECIAL_KEEP_DAYS * 86400)),
+    env.DB.prepare("DELETE FROM rate WHERE ts < ?").bind(now - 3600),
+  ];
+  if (all) stmts.push(env.DB.prepare("DELETE FROM posts WHERE created < ?").bind(now - BASE.keepDays * 86400));
+  await env.DB.batch(stmts);
+}
+
 async function loadScheduleDays(env) {
+  // 特別日程を読むついでに、古いものを消す(結果は60秒キャッシュされるので、頻繁には走らない)。失敗しても読み込みは続ける。
+  await cleanupOld(env).catch(() => {});
   try {
     const from = ymdJst(Math.floor(Date.now() / 1000) - 86400);
     const { results } = await env.DB.prepare("SELECT date, name, patterns FROM special_days WHERE date >= ? ORDER BY date LIMIT 60").bind(from).all();
@@ -294,7 +314,7 @@ async function manageSchedule(request, env, cors, pathname) {
     const json_ = JSON.stringify(patterns);
     await env.DB.batch([
       ...dates.map((d) => env.DB.prepare("INSERT OR REPLACE INTO special_days (date, name, patterns, updated) VALUES (?, ?, ?, ?)").bind(d, name, json_, now)),
-      env.DB.prepare("DELETE FROM special_days WHERE date < ?").bind(ymdJst(now - 30 * 86400)), // 30日より前のものは消す
+      env.DB.prepare("DELETE FROM special_days WHERE date < ?").bind(ymdJst(now - SPECIAL_KEEP_DAYS * 86400)), // 期限を過ぎたものは消す
     ]);
   } else if (pathname === "/api/schedule/delete") {
     await env.DB.batch(dates.map((d) => env.DB.prepare("DELETE FROM special_days WHERE date = ?").bind(d)));
