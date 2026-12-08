@@ -327,7 +327,11 @@ function dayType() {
 const THROUGH_TOEI = /新線新宿/;
 const TOEI_THROUGH_LABEL = "都営新宿線直通";
 // 行先の表示名。「〜方面」「〜直通」はそのまま、駅名には「行」を付ける
-const destLabel = (name) => (/(方面|直通)$/.test(name) ? name : `${name}行`);
+// 「京王線新宿」は、みんなが思い浮かべる「新宿」として案内する(折り返し予定の列車の「新宿行」と表記をそろえる)
+const destLabel = (name) => {
+  const n = name === "京王線新宿" ? "新宿" : name;
+  return /(方面|直通)$/.test(n) ? n : `${n}行`;
+};
 // 種別の見た目(CSSクラス)。臨時・Mt.TAKAOは名前で判定し、それ以外は種別コードで決める
 function typeCls(t, sy) {
   const label = `${sy.name || ""}${sy.iconname || ""}`;
