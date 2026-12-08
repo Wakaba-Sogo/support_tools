@@ -114,7 +114,7 @@ footer a{color:var(--sub)}
     <p><a href="#" id="adminLink">管理者</a></p>
     <p>学校の探究活動で作られた非公式ツールです。京王電鉄とは関係ありません。運行の最新情報は、京王電鉄の公式サイトやアプリで確認してください。</p>
     <p>折り返し列車の予測に用いる運用表は公式のものではなく、誤りを含む場合があります。運用表の内容を、京王電鉄などに問い合わせることはお控えください。</p>
-    <p>混雑度は利用者の匿名の投稿をまとめたもので、実際の混雑と違う場合があります。投稿には、列車・駅・混雑度・投稿時刻と、端末のランダムな番号から作った識別用の値だけが保存されます(名前・位置情報・個人情報は保存しません)。投稿は、画面上部の「混雑の投稿を管理」から本人が削除できます。</p>
+    <p>混雑度は利用者の匿名の投稿をまとめたもので、実際の混雑と違う場合があります。「混雑の目安」は、直近の投稿が少ないときに、過去の投稿から作った平日・土休日ごとの目安を表示しています。投稿には、列車・駅・混雑度・投稿時刻と、端末のランダムな番号から作った識別用の値だけが保存されます(名前・位置情報・個人情報は保存しません)。投稿は、画面上部の「混雑の投稿を管理」から本人が削除できます。</p>
   </footer>
 </main>
 
@@ -755,12 +755,24 @@ function crowdHtml(l, prefix) {
   let body = `<span class="sub">混雑: データなし</span>`;
   const byStation = state.crowd[l.t.tr];
   if (byStation) {
+    let found = false;
     for (let k = l.i; k >= 0; k--) {
       const e = byStation[l.sts[k]];
       if (!e || !e.ok) continue;
       const where = k === l.i && !l.showWhere ? "" : `・${stationName(l.sts[k])}発車時`;
       body = `<span class="lv lv${e.m}">混雑: ${esc(CONFIG.CROWD[e.m])}</span><span class="sub">(${e.n}件${esc(where)})</span>`;
+      found = true;
       break;
+    }
+    // 直近の投稿が足りないときは、過去の投稿から作った基本データを「目安」として出す
+    if (!found) {
+      for (let k = l.i; k >= 0; k--) {
+        const e = byStation[l.sts[k]];
+        if (!e || !e.b) continue;
+        const where = k === l.i && !l.showWhere ? "" : `・${stationName(l.sts[k])}発車時`;
+        body = `<span class="lv lv${e.b.m}">混雑の目安: ${esc(CONFIG.CROWD[e.b.m])}</span><span class="sub">(過去の投稿より${esc(where)})</span>`;
+        break;
+      }
     }
   }
   // 投稿画面に渡す内容: 列車番号、この区間で乗っている間に発車する駅、初めに選んでおく駅
