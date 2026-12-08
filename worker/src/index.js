@@ -276,11 +276,13 @@ async function manageSchedule(request, env, cors, pathname) {
     await env.DB.prepare("INSERT INTO rate (k, ts) VALUES (?, ?)").bind(failKey, now).run();
     return json({ error: "forbidden" }, 403, cors);
   }
-  const date = String(b.date || "");
-  // 存在しない日付(2月30日など)は、読み直すと別の日付になるので弾く
-  const d0 = new Date(`${date}T00:00:00Z`);
-  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(d0.getTime()) && d0.toISOString().slice(0, 10) === date;
-  if (!validDate) return json({ error: "bad_request" }, 400, cors);
+  // 日付は、1つ(date)でも複数(dates、最大62日)でもよい。存在しない日付(2月30日など)は、読み直すと別の日付になるので弾く。
+  const dates = [...new Set((Array.isArray(b.dates) ? b.dates : [b.date]).map((d) => String(d || "")))];
+  const validDate = (date) => {
+    const d0 = new Date(`${date}T00:00:00Z`);
+    return /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(d0.getTime()) && d0.toISOString().slice(0, 10) === date;
+  };
+  if (dates.length === 0 || dates.length > 62 || !dates.every(validDate)) return json({ error: "bad_request" }, 400, cors);
 
   if (pathname === "/api/schedule/save") {
     const name = String(b.name || "").trim().slice(0, 30);
@@ -289,12 +291,13 @@ async function manageSchedule(request, env, cors, pathname) {
       .map((p) => ({ label: String((p && p.label) || "").trim().slice(0, 30), deadline: String((p && p.deadline) || "").trim() }))
       .filter((p) => p.label && TIME_RE.test(p.deadline));
     if (!name || patterns.length === 0 || patterns.length !== raw.length) return json({ error: "bad_request" }, 400, cors);
+    const json_ = JSON.stringify(patterns);
     await env.DB.batch([
-      env.DB.prepare("INSERT OR REPLACE INTO special_days (date, name, patterns, updated) VALUES (?, ?, ?, ?)").bind(date, name, JSON.stringify(patterns), now),
+      ...dates.map((d) => env.DB.prepare("INSERT OR REPLACE INTO special_days (date, name, patterns, updated) VALUES (?, ?, ?, ?)").bind(d, name, json_, now)),
       env.DB.prepare("DELETE FROM special_days WHERE date < ?").bind(ymdJst(now - 30 * 86400)), // 30日より前のものは消す
     ]);
   } else if (pathname === "/api/schedule/delete") {
-    await env.DB.prepare("DELETE FROM special_days WHERE date = ?").bind(date).run();
+    await env.DB.batch(dates.map((d) => env.DB.prepare("DELETE FROM special_days WHERE date = ?").bind(d)));
   } else {
     return json({ error: "not_found" }, 404, cors);
   }
