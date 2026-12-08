@@ -34,6 +34,7 @@ export default {
     const { pathname } = new URL(request.url);
     if (request.method === "POST" && pathname === "/api/crowd") return postCrowd(request, env, cors);
     if (request.method === "POST" && pathname.startsWith("/api/crowd/")) return manageCrowd(request, env, cors, pathname);
+    if (request.method === "POST" && pathname.startsWith("/api/schedule/")) return manageSchedule(request, env, cors, pathname);
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, cors);
     let ttl, text;
     try {
@@ -43,6 +44,9 @@ export default {
       } else if (pathname === "/api/config") {
         ttl = TTL.config;
         text = await cached(ctx, "config", ttl, loadConfig);
+      } else if (pathname === "/api/schedule") {
+        ttl = 60;
+        text = await cached(ctx, "schedule", ttl, () => loadScheduleDays(env));
       } else if (pathname === "/api/crowd") {
         const ids = [...new Set((new URL(request.url).searchParams.get("trains") || "").split(",").filter(Boolean))].sort();
         if (ids.length === 0 || ids.length > CROWD.maxTrains || !ids.every((id) => /^[0-9A-Za-z]{1,8}$/.test(id))) {
@@ -243,6 +247,59 @@ async function rebuildBase(env) {
       .bind(r.daytype, r.train, r.st, r.level, r.n, r.days, now)),
   ]);
   return { posts: results.length, groups: groups.size, adopted: rows.length, sample: rows.slice(0, 10).map(({ daytype, train, st, level, n, days }) => ({ daytype, train, st, level, n, days })) };
+}
+
+// 特別日程。誰でも読める(GET /api/schedule)。登録・削除は管理者だけ(POST /api/schedule/save, /api/schedule/delete)。
+const ymdJst = (sec) => new Date((sec + 9 * 3600) * 1000).toISOString().slice(0, 10);
+const TIME_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
+
+async function loadScheduleDays(env) {
+  try {
+    const from = ymdJst(Math.floor(Date.now() / 1000) - 86400);
+    const { results } = await env.DB.prepare("SELECT date, name, patterns FROM special_days WHERE date >= ? ORDER BY date LIMIT 60").bind(from).all();
+    return JSON.stringify({ days: results.map((r) => ({ date: r.date, name: r.name, patterns: JSON.parse(r.patterns) })) });
+  } catch { return JSON.stringify({ days: [] }); } // 表をまだ作っていないときは、特別日程なし
+}
+
+async function manageSchedule(request, env, cors, pathname) {
+  if (!env.DB) return json({ error: "not_configured" }, 503, cors);
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "bad_request" }, 400, cors); }
+  const now = Math.floor(Date.now() / 1000);
+  // 管理者の確認(間違いが続く接続元は1時間止める。投稿の管理と同じ数え方)
+  const failKey = `f:${await shortHash(request.headers.get("CF-Connecting-IP") || "")}`;
+  const fails = (await env.DB.prepare("SELECT COUNT(*) AS c FROM rate WHERE k = ? AND ts > ?").bind(failKey, now - 3600).first()).c;
+  if (fails >= 10) return json({ error: "too_many" }, 429, cors);
+  const token = String(b.token || "");
+  const admin = !!env.ADMIN_TOKEN && !!token && (await shortHash(token)) === (await shortHash(env.ADMIN_TOKEN));
+  if (!admin) {
+    await env.DB.prepare("INSERT INTO rate (k, ts) VALUES (?, ?)").bind(failKey, now).run();
+    return json({ error: "forbidden" }, 403, cors);
+  }
+  const date = String(b.date || "");
+  // 存在しない日付(2月30日など)は、読み直すと別の日付になるので弾く
+  const d0 = new Date(`${date}T00:00:00Z`);
+  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(d0.getTime()) && d0.toISOString().slice(0, 10) === date;
+  if (!validDate) return json({ error: "bad_request" }, 400, cors);
+
+  if (pathname === "/api/schedule/save") {
+    const name = String(b.name || "").trim().slice(0, 30);
+    const raw = Array.isArray(b.patterns) ? b.patterns.slice(0, 8) : [];
+    const patterns = raw
+      .map((p) => ({ label: String((p && p.label) || "").trim().slice(0, 30), deadline: String((p && p.deadline) || "").trim() }))
+      .filter((p) => p.label && TIME_RE.test(p.deadline));
+    if (!name || patterns.length === 0 || patterns.length !== raw.length) return json({ error: "bad_request" }, 400, cors);
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR REPLACE INTO special_days (date, name, patterns, updated) VALUES (?, ?, ?, ?)").bind(date, name, JSON.stringify(patterns), now),
+      env.DB.prepare("DELETE FROM special_days WHERE date < ?").bind(ymdJst(now - 30 * 86400)), // 30日より前のものは消す
+    ]);
+  } else if (pathname === "/api/schedule/delete") {
+    await env.DB.prepare("DELETE FROM special_days WHERE date = ?").bind(date).run();
+  } else {
+    return json({ error: "not_found" }, 404, cors);
+  }
+  try { await caches.default.delete(new Request("https://cache.invalid/schedule")); } catch { /* 消せなくても、60秒で入れ替わる */ }
+  return json({ ok: true }, 200, cors);
 }
 
 // 投稿の一覧と削除。本人は自分の投稿(device で判断)、管理人は ADMIN_TOKEN を送れば全員の投稿を扱える。
