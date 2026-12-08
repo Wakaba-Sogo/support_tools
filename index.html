@@ -88,6 +88,8 @@ dialog h2{margin-bottom:8px}
 .lvbtns{display:grid; gap:8px; margin:12px 0}
 .lvbtns button, .closebtn{font:inherit; padding:10px 12px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px; cursor:pointer; text-align:left}
 .closebtn{width:100%; text-align:center}
+.wds label{display:inline-flex; align-items:center; gap:3px; margin:0 10px 0 0; font-size:14px; color:var(--ink)}
+.wds>label:first-child{display:block; margin:0 0 2px; font-size:13px; color:var(--sub)}
 input[type=date],input[type=text],textarea{width:100%; font:inherit; padding:10px 12px; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:8px}
 #schedDlg .closebtn,#myDlg .closebtn{margin-top:8px}
 .mypost{display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--line); font-size:14px}
@@ -124,7 +126,9 @@ footer a{color:var(--sub)}
   <h2 id="schedTitle">特別日程の管理(管理者)</h2>
   <p class="sub">試験・体育祭・文化祭など、通常と登校時刻が違う日を登録します。登録した日は、通常の選択肢の代わりに、ここで入れた選択肢が表示されます。</p>
   <ul id="schedList"></ul>
-  <div class="field"><label for="schedDate">日付</label><input type="date" id="schedDate"></div>
+  <div class="field"><label for="schedDate">開始日</label><input type="date" id="schedDate"></div>
+  <div class="field"><label for="schedEnd">終了日(1日だけなら空のまま)</label><input type="date" id="schedEnd"></div>
+  <div class="field wds" id="schedWds"><label>対象の曜日(範囲のうち、チェックした曜日だけ登録)</label><label><input type="checkbox" value="0">日</label><label><input type="checkbox" value="1" checked>月</label><label><input type="checkbox" value="2" checked>火</label><label><input type="checkbox" value="3" checked>水</label><label><input type="checkbox" value="4" checked>木</label><label><input type="checkbox" value="5" checked>金</label><label><input type="checkbox" value="6">土</label></div>
   <div class="field"><label for="schedName">名前(例: 期末試験)</label><input type="text" id="schedName" maxlength="30"></div>
   <div class="field"><label for="schedPats">登校時刻の選択肢(1行に1つ。「名前 時刻」の形)</label>
     <textarea id="schedPats" rows="4" placeholder="1・2年生 8:50&#10;3年生 9:10"></textarea></div>
@@ -901,11 +905,39 @@ function parseSchedLines(text) {
   }
   return out.length ? out : null;
 }
+// 同じ名前・同じ選択肢で、日付が近い(4日以内)ものを、1つのまとまりとして扱う(土日をはさんだ平日が、1つにまとまる)
+function groupSchedule(days) {
+  const groups = [];
+  for (const d of days) {
+    const key = d.name + "|" + JSON.stringify(d.patterns), g = groups[groups.length - 1];
+    if (g && g.key === key && Date.parse(d.date) - Date.parse(g.dates[g.dates.length - 1]) <= 4 * 86400e3) g.dates.push(d.date);
+    else groups.push({ key, name: d.name, patterns: d.patterns, dates: [d.date] });
+  }
+  return groups;
+}
+// 開始日〜終了日のうち、チェックした曜日の日付を並べる。1日だけのときは、曜日に関係なくその日を登録する。
+function expandDates(start, end, weekdays) {
+  if (!start) return null;
+  if (!end || end === start) return [start];
+  let t = Date.parse(`${start}T00:00:00Z`);
+  const last = Date.parse(`${end}T00:00:00Z`), out = [];
+  if (Number.isNaN(t) || Number.isNaN(last) || last < t || (last - t) / 86400e3 > 120) return null;
+  for (; t <= last; t += 86400e3) {
+    const d = new Date(t);
+    if (weekdays.has(d.getUTCDay())) out.push(d.toISOString().slice(0, 10));
+  }
+  return out.length && out.length <= 62 ? out : null;
+}
+let schedGroups = [], editingDates = [];
 function renderSchedList() {
-  const upcoming = state.schedule.filter((d) => d.date >= jstDate());
-  $("#schedList").innerHTML = upcoming.length
-    ? upcoming.map((d) => `<li class="mypost"><span>${esc(d.date)} ${esc(d.name)}<br><span class="sub">${esc(d.patterns.map((p) => `${p.label} ${p.deadline}`).join(" / "))}</span></span>
-        <span><button type="button" data-sedit="${esc(d.date)}">編集</button> <button type="button" data-sdel="${esc(d.date)}">削除</button></span></li>`).join("")
+  schedGroups = groupSchedule(state.schedule.filter((d) => d.date >= jstDate()));
+  $("#schedList").innerHTML = schedGroups.length
+    ? schedGroups.map((g, i) => {
+      const first = g.dates[0], last = g.dates[g.dates.length - 1];
+      const when = g.dates.length === 1 ? first : `${first}〜${last}(${g.dates.length}日)`;
+      return `<li class="mypost"><span>${esc(when)} ${esc(g.name)}<br><span class="sub">${esc(g.patterns.map((p) => `${p.label} ${p.deadline}`).join(" / "))}</span></span>
+        <span><button type="button" data-sedit="${i}">編集</button> <button type="button" data-sdel="${i}">削除</button></span></li>`;
+    }).join("")
     : `<li class="sub">これから先の特別日程は登録されていません。</li>`;
 }
 async function openSched() {
@@ -919,26 +951,41 @@ $("#schedClose").addEventListener("click", () => $("#schedDlg").close());
 $("#schedList").addEventListener("click", async (e) => {
   const ed = e.target.closest("[data-sedit]"), del = e.target.closest("[data-sdel]");
   if (ed) {
-    const d = state.schedule.find((x) => x.date === ed.dataset.sedit);
-    if (!d) return;
-    $("#schedDate").value = d.date; $("#schedName").value = d.name;
-    $("#schedPats").value = d.patterns.map((p) => `${p.label} ${p.deadline}`).join("\n");
-  } else if (del && confirm(`${del.dataset.sdel} の特別日程を削除しますか?`)) {
+    const g = schedGroups[Number(ed.dataset.sedit)];
+    if (!g) return;
+    editingDates = g.dates;
+    $("#schedDate").value = g.dates[0];
+    $("#schedEnd").value = g.dates.length > 1 ? g.dates[g.dates.length - 1] : "";
+    const wds = new Set(g.dates.map((d) => new Date(`${d}T00:00:00Z`).getUTCDay()));
+    document.querySelectorAll("#schedWds input").forEach((c) => { c.checked = wds.has(Number(c.value)); });
+    $("#schedName").value = g.name;
+    $("#schedPats").value = g.patterns.map((p) => `${p.label} ${p.deadline}`).join("\n");
+    $("#schedMsg").textContent = "内容を読み込みました。直して「保存」を押してください。";
+  } else if (del) {
+    const g = schedGroups[Number(del.dataset.sdel)];
+    if (!g || !confirm(`${g.dates[0]}${g.dates.length > 1 ? `〜${g.dates[g.dates.length - 1]}(${g.dates.length}日)` : ""} の特別日程を削除しますか?`)) return;
     try {
-      await postApi("/api/schedule/delete", { token: adminToken(), date: del.dataset.sdel });
+      await postApi("/api/schedule/delete", { token: adminToken(), dates: g.dates });
       await loadSchedule(true); renderSchedList(); $("#schedMsg").textContent = "削除しました。";
     } catch { $("#schedMsg").textContent = "削除できませんでした。"; }
   }
 });
 $("#schedSave").addEventListener("click", async () => {
-  const date = $("#schedDate").value, name = $("#schedName").value.trim(), patterns = parseSchedLines($("#schedPats").value);
-  if (!date || !name) { $("#schedMsg").textContent = "日付と名前を入れてください。"; return; }
+  const weekdays = new Set([...document.querySelectorAll("#schedWds input:checked")].map((c) => Number(c.value)));
+  const name = $("#schedName").value.trim(), patterns = parseSchedLines($("#schedPats").value);
+  if (!$("#schedDate").value || !name) { $("#schedMsg").textContent = "開始日と名前を入れてください。"; return; }
+  const dates = expandDates($("#schedDate").value, $("#schedEnd").value, weekdays);
+  if (!dates) { $("#schedMsg").textContent = "日付の範囲を確認してください(終了日が開始日より前、曜日が未選択、または62日を超えています)。"; return; }
   if (!patterns) { $("#schedMsg").textContent = "選択肢は、1行に「名前 時刻」(例: 1・2年生 8:50)の形で入れてください。"; return; }
   $("#schedMsg").textContent = "保存中…";
   try {
-    await postApi("/api/schedule/save", { token: adminToken(), date, name, patterns });
+    await postApi("/api/schedule/save", { token: adminToken(), dates, name, patterns });
+    // 編集で範囲を狭めたときは、外れた日を消す
+    const removed = editingDates.filter((d) => !dates.includes(d));
+    if (removed.length) await postApi("/api/schedule/delete", { token: adminToken(), dates: removed });
+    editingDates = [];
     await loadSchedule(true); renderSchedList();
-    $("#schedMsg").textContent = "保存しました。";
+    $("#schedMsg").textContent = `保存しました(${dates.length}日分)。`;
   } catch { $("#schedMsg").textContent = "保存できませんでした。入力内容(日付・時刻の形)を確認してください。"; }
 });
 $("#myList").addEventListener("click", async (e) => {
