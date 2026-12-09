@@ -6,7 +6,7 @@ const ALLOWED_ORIGINS = [
   "https://wakaba-sogo.github.io", // ← GitHub PagesのURLに書き換える
   "http://localhost:8000",              // ← ローカル確認用
 ];
-const TTL = { traffic: 20, config: 3600, dia: 1800, unkou: 60, crowd: 15 }; // 秒
+const TTL = { traffic: 20, config: 3600, dia: 1800, unkou: 60, crowd: 15, weather: 600 }; // 秒
 // 混雑度の表示条件と投稿の制限。投稿が少ないうちは、MIN_POSTS を1にすると表示されやすくなる。
 // 基本データの採用条件: 同じ(平日/土休日, 列車, 駅)に、minPosts 件以上の投稿が、minDays 日以上にまたがってあること。
 const BASE = { minPosts: 1, minDays: 1, keepDays: 180 }; // 初期状態 minPosts: 5, minDays: 2
@@ -49,6 +49,9 @@ export default {
       } else if (pathname === "/api/config") {
         ttl = TTL.config;
         text = await cached(ctx, "config", ttl, loadConfig);
+      } else if (pathname === "/api/weather") {
+        ttl = TTL.weather;
+        text = await cached(ctx, "weather", ttl, loadWeather);
       } else if (pathname === "/api/schedule") {
         ttl = 60;
         text = await cached(ctx, "schedule", ttl, () => loadScheduleDays(env));
@@ -105,10 +108,22 @@ async function cached(ctx, key, ttl, produce) {
   return text;
 }
 
-async function get(path) {
-  const res = await fetch(UPSTREAM + path, { headers: { "User-Agent": UA } });
+async function get(path) { return getUrl(UPSTREAM + path); }
+async function getUrl(url) {
+  const res = await fetch(url, { headers: { "User-Agent": UA } });
   if (!res.ok) throw new HttpError(res.status);
   return res.text();
+}
+
+// 若葉台あたりの現在の天気(Open-Meteo、10分キャッシュ)。雨・雪かどうかだけを返す。
+// 天気コード: 51〜67・80〜82・95〜99 は雨、71〜77・85・86 は雪。降水量が 0.1mm 以上でも雨とみなす。
+async function loadWeather() {
+  const url = "https://api.open-meteo.com/v1/forecast?latitude=35.6197&longitude=139.4963&current=precipitation,weather_code&timezone=Asia%2FTokyo";
+  const c = JSON.parse(await getUrl(url)).current || {};
+  const code = Number(c.weather_code), precip = Number(c.precipitation) || 0;
+  const snow = (code >= 71 && code <= 77) || code === 85 || code === 86;
+  const rain = !snow && (precip >= 0.1 || (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || (code >= 95 && code <= 99));
+  return JSON.stringify({ rain, snow, precip, code: Number.isNaN(code) ? null : code, at: c.time || null });
 }
 
 // 駅・種別・行先の一覧は、system.jsonで現在のバージョンを調べてから取得する
