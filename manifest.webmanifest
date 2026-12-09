@@ -1,7 +1,7 @@
 {
-  "name": "若葉台駅 登校ナビ",
-  "short_name": "登校ナビ",
-  "description": "若葉台駅までの電車と、間に合う時間を案内する非公式ツール",
+  "name": "若葉総合高校 通学ナビ(非公式)",
+  "short_name": "通学ナビ",
+  "description": "若葉台駅の登校・下校の電車を案内する非公式ツール",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
