@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>若葉台駅 登校ナビ</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#1b4f9c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="登校ナビ">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap" rel="stylesheet">
@@ -63,6 +69,11 @@ ul{list-style:none; margin:0; padding:0}
 .late .badge{background:var(--ng-bg); color:var(--ng)}
 .late .eta{color:var(--ng)}
 .delay{color:var(--ng); font-weight:700}
+.swaptag{color:var(--warn); font-weight:700}
+.tight .badge{background:var(--warn-bg); color:var(--warn)}
+.goal.leave{border-left-color:var(--ok)}
+.leavecd{margin-left:6px; font-variant-numeric:tabular-nums; font-weight:700; color:var(--ok)}
+#installBtn{font:inherit; margin-left:8px; padding:2px 10px; color:var(--blue); background:transparent; border:1px solid var(--blue); border-radius:99px; cursor:pointer}
 .empty{padding:16px 14px; color:var(--sub)}
 footer{font-size:12px; color:var(--sub); margin-top:24px}
 .toplink{margin:0 0 12px}
@@ -108,6 +119,11 @@ footer a{color:var(--sub)}
 
   <div class="field"><label for="origin">乗る駅</label><select id="origin"></select></div>
   <div class="field"><label for="pattern">あなたの登校時刻</label><select id="pattern"></select></div>
+  <div id="leaveFields">
+    <div class="field"><label for="homeWalk">自宅から乗る駅まで徒歩(入れると、家を出る時刻を表示します)</label><select id="homeWalk"></select></div>
+    <div class="field"><label for="notifyMin">家を出る時刻の何分前に通知するか</label><select id="notifyMin"></select>
+      <div class="sub" id="notifyMsg">通知は、このページ(またはホーム画面に追加したアプリ)を開いている間だけ届きます。</div></div>
+  </div>
 
   <div class="goal" id="goal" aria-live="polite"></div>
   <div id="unkou"></div>
@@ -116,6 +132,8 @@ footer a{color:var(--sub)}
 
   <footer>
     <p id="updated">更新を待っています…</p>
+    <p>【ホーム画面に追加】iPhone は共有ボタンから「ホーム画面に追加」、Android はメニューから「ホーム画面に追加」または「インストール」を選ぶと、アプリのようにすぐ開けます。<button type="button" id="installBtn" hidden>ホーム画面に追加</button></p>
+    <p>天気データ: <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo.com</a>(CC BY 4.0)</p>
     <p><a href="#" id="adminLink">管理者</a></p>
     <p>学校の探究活動で作られた非公式ツールです。京王電鉄とは関係ありません。運行の最新情報は、京王電鉄の公式サイトやアプリで確認してください。</p>
     <p>折り返し列車の予測に用いる運用表は公式のものではなく、誤りを含む場合があります。運用表の内容を、京王電鉄などに問い合わせることはお控えください。</p>
@@ -175,6 +193,10 @@ const CONFIG = {
   },
   WALK_MIN: 10,   // 駅から校門までの徒歩(分)
   BUFFER_MIN: 3,  // 靴の履き替え・教室移動の余裕(分)
+  TIGHT_MIN: 3,           // 余裕がこれ未満なら「ぎりぎり」と表示する(分)。直通のとき
+  TIGHT_MIN_TRANSFER: 5,  // 乗り換えがあるときは、少しの遅れで間に合わなくなるので、大きめにする(分)
+  RAIN_EXTRA_MIN: 2,      // 雨の日に、余裕へ足す時間(分)
+  SNOW_EXTRA_MIN: 5,      // 雪の日に、余裕へ足す時間(分)
   // 乗り換えに使う駅(駅名で指定。別路線の合流や、優等種別との待ち合わせがある駅)
   // 値は、同じ方向に乗り継ぐときの最小乗り換え時間(分)。すべて対面乗り換えなので0分
   // 笹塚の「塚」の字に注意。点がある方が正式。
@@ -290,7 +312,7 @@ function dataAgeSec(traffic) {
 }
 
 /* ===== 状態と表示 ===== */
-const state = { patterns: CONFIG.PATTERNS, special: null, scheduleAt: 0, schedule: [], pattern: store.get("pattern", "g12"), origin: store.get("origin", CONFIG.STATION.st), cfg: null, trains: [], journeys: null, crowd: {}, unkou: null, unyou: null, holidays: null, ageSec: null, failed: false, fails: 0, paused: false, fetchedAt: null };
+const state = { patterns: CONFIG.PATTERNS, special: null, scheduleAt: 0, schedule: [], weather: null, weatherAt: 0, homeWalk: Number(store.get("homeWalk", "0")) || 0, notifyMin: Number(store.get("notifyMin", "0")) || 0, leave: null, notified: null, pattern: store.get("pattern", "g12"), origin: store.get("origin", CONFIG.STATION.st), cfg: null, trains: [], journeys: null, crowd: {}, unkou: null, unyou: null, holidays: null, ageSec: null, failed: false, fails: 0, paused: false, fetchedAt: null };
 
 /* ===== 運用データによる、折り返し列車の先読み ===== */
 async function loadUnyou() {
@@ -463,6 +485,63 @@ async function predictFromUnyouAndDia(running, dias) {
         
   return [...out.values()];
 }
+/* ===== 車両交換のための臨時停車 =====
+   位置情報に同じ列車番号が2つあり、1つが若葉台駅に停車中、もう1つが走行中のときは、車両交換と考える。
+   特急などの若葉台を通過する列車でも、走行中のほうは若葉台に臨時停車するので、若葉台に着く列車として扱う。
+   (若葉台に停車中のほうは、すでに若葉台にいる交換後の車両なので、探す対象から外す) */
+function detectSwaps(running) {
+  const by = new Map();
+  for (const t of running) {
+    const k = baseId(t.tr);
+    if (!by.has(k)) by.set(k, []);
+    by.get(k).push(t);
+  }
+  const swaps = new Set();
+  for (const [k, list] of by) {
+    if (list.length === 2 && list.some((t) => t.atStation && t.posId === CONFIG.STATION.id) && list.some((t) => !t.atStation)) swaps.add(k);
+  }
+  return swaps;
+}
+// 時刻表に若葉台が「通過」で載っている列車に、停車の扱いで若葉台を入れた時刻表を返す(元の時刻表は変えない)。
+// 通過時刻があればそれを使い、なければ前後の駅の時刻から按分する。若葉台が時刻表に無いときは、前後の駅の間に入れる。
+function withSwapStop(stops) {
+  const T = CONFIG.STATION.st, Tn = parseInt(T, 10);
+  const timed = (s) => !!(s.tt || s.ht);
+  const between = (i, j, at) => { // i番目とj番目の駅の時刻を、位置at(i〜j)で按分する
+    const a = depT(stops[i]), b = arrT(stops[j]);
+    if (a == null || b == null || a > b) return null;
+    return fmtHM(Math.round((a + (b - a) * ((at - i) / (j - i))) / 60) * 60);
+  };
+  let i = stops.findIndex((s) => s.st === T);
+  if (i >= 0) {
+    if (stops[i].pa === "1") return null; // もともと停車する
+    let tt = stops[i].tt || stops[i].ht;
+    if (!tt) {
+      let p = i - 1, n = i + 1;
+      while (p >= 0 && !timed(stops[p])) p--;
+      while (n < stops.length && !timed(stops[n])) n++;
+      if (p < 0 || n >= stops.length) return null;
+      tt = between(p, n, i);
+    }
+    if (!tt) return null;
+    const out = stops.slice();
+    out[i] = { ...stops[i], pa: "1", tt, ht: tt };
+    return out;
+  }
+  // 若葉台が時刻表に載っていない: 駅番号で若葉台をはさむ、となり合う2駅の間に入れる
+  for (let k = 0; k + 1 < stops.length; k++) {
+    const a = parseInt(stops[k].st, 10), b = parseInt(stops[k + 1].st, 10);
+    if (Number.isNaN(a) || Number.isNaN(b) || !((a < Tn && Tn < b) || (b < Tn && Tn < a)) || Math.abs(a - b) > 3) continue;
+    const t0 = depT(stops[k]), t1 = arrT(stops[k + 1]);
+    if (t0 == null || t1 == null || t0 > t1) return null;
+    const tt = fmtHM(Math.round((t0 + (t1 - t0) * ((Tn - a) / (b - a))) / 60) * 60);
+    const out = stops.slice();
+    out.splice(k + 1, 0, { st: T, pa: "1", tt, ht: tt });
+    return out;
+  }
+  return null;
+}
+
 // 若葉台の前の停車駅から、向き(1=下り・橋本方面 / 0=上り・新宿方面)を決める
 function deriveKi(stops) {
   const i = stops.findIndex((x) => x.st === CONFIG.STATION.st && x.pa === "1");
@@ -483,6 +562,7 @@ async function refresh() {
       buildOriginSelect();
     }
     if (Date.now() - state.scheduleAt > 5 * 60e3) await loadSchedule();
+    if (Date.now() - state.weatherAt > 10 * 60e3) await loadWeather();
     // 運行情報は取れなくても列車表示は続ける(取れなかったときは前回の内容を残す)
     const [traffic, unkou] = await Promise.all([api("/api/traffic"), api("/api/unkou").catch(() => null)]);
     if (unkou) state.unkou = unkou;
@@ -494,7 +574,18 @@ async function refresh() {
     const predicted = await predictFromUnyouAndDia(running, dias);
     if (origin !== state.origin) return; // 取得中に駅が切り替えられた
     for (const t of predicted) dias.set(t.tr, diaCache.get(t.tr) ? diaCache.get(t.tr).stops : null);
-    const candidates = [...running, ...predicted];
+    // 車両交換: 若葉台に停車中のほうは外し、走行中のほうに、若葉台への臨時停車を足す
+    const swaps = detectSwaps(running);
+    let live = running;
+    if (swaps.size) {
+      live = running.filter((t) => !(swaps.has(baseId(t.tr)) && t.atStation)).map((t) => (swaps.has(baseId(t.tr)) ? { ...t, swap: true } : t));
+      for (const t of live) {
+        if (!t.swap) continue;
+        const fixed = dias.get(t.tr) && withSwapStop(dias.get(t.tr));
+        if (fixed) dias.set(t.tr, fixed); else t.swap = false; // 若葉台の時刻を決められないときは、通常どおり通過として扱う
+      }
+    }
+    const candidates = [...live, ...predicted];
     const now = nowSec();
     if (arrivalMode) {
       state.journeys = null;
@@ -527,11 +618,12 @@ async function refresh() {
 function render() {
   const pat = state.patterns.find((p) => p.id === state.pattern) || state.patterns[0];
   const deadline = parseHM(pat.deadline);
-  const limit = deadline - (CONFIG.WALK_MIN + CONFIG.BUFFER_MIN) * 60;
+  const wx = weatherExtra();
+  const limit = deadline - (CONFIG.WALK_MIN + CONFIG.BUFFER_MIN + wx.min) * 60;
   const judge = nowSec() <= deadline; // 登校時刻を過ぎたら判定しない
 
   $("#goal").innerHTML = `${state.special ? `<div class="sub"><b>特別日程: ${esc(state.special.name)}</b>(今日は通常と登校時刻が違います)</div>${state.special.note ? `<div class="sub note-text">${esc(state.special.note)}</div>` : ""}` : ""}${esc(CONFIG.STATION.name)}駅に <b>${fmtHM(limit)}</b> までに着けば間に合います
-    <div class="sub">${pat.deadline} − 徒歩${CONFIG.WALK_MIN}分 − 余裕${CONFIG.BUFFER_MIN}分</div>`;
+    <div class="sub">${pat.deadline} − 徒歩${CONFIG.WALK_MIN}分 − 余裕${CONFIG.BUFFER_MIN}分${wx.min ? ` − ${wx.label}のための余裕${wx.min}分` : ""}</div>`;
 
   // 京王線の運行情報。平常(jyokyo_1)のときは緑、それ以外は赤で表示する。取得できていないときは何も出さない。
   const u = state.unkou;
@@ -546,6 +638,7 @@ function render() {
   else if (state.ageSec !== null && state.ageSec > 180) notice = `位置情報が${Math.round(state.ageSec / 60)}分前から更新されていません。京王電鉄の公式情報も確認してください。`;
   $("#notice").innerHTML = notice ? `<p class="notice" role="status">${esc(notice)}</p>` : "";
 
+  $("#leaveFields").hidden = state.origin === CONFIG.STATION.st;
   $("#boards").innerHTML = !state.cfg ? ""
     : state.origin === CONFIG.STATION.st ? arrivalBoards(judge, limit) : journeyBoard(judge, limit);
 
@@ -564,6 +657,64 @@ function arrivalBoards(judge, limit) {
       : `<p class="empty">いま、${esc(CONFIG.STATION.name)}駅に向かっている列車は見つかりません。</p>`;
     return `<section class="board"><header><h2>${esc(d.title)}</h2><div class="sub">${esc(d.sub)}</div></header>${list}</section>`;
   }).join("");
+}
+
+/* ===== 間に合うかどうかの判定 ===== */
+// 余裕が小さいときは「ぎりぎり」にする。乗り換えがあるときは、少しの遅れで乗り継げなくなるので、基準を大きくする。
+function judgeOf(arr, limit, legs) {
+  const margin = Math.round((limit - arr) / 60);
+  if (arr > limit) return { cls: "late", badge: `<span class="badge">遅刻の可能性</span>` };
+  const tight = margin < (legs > 1 ? CONFIG.TIGHT_MIN_TRANSFER : CONFIG.TIGHT_MIN);
+  return tight
+    ? { cls: "tight", badge: `<span class="badge">ぎりぎり(あと${margin}分余裕)</span>` }
+    : { cls: "ok", badge: `<span class="badge">間に合う(あと${margin}分余裕)</span>` };
+}
+
+/* ===== 天気による余裕の補正 ===== */
+async function loadWeather() {
+  state.weatherAt = Date.now();
+  try { state.weather = await api("/api/weather"); } catch { /* 取れなければ、補正なし(前回の値があればそれを使う) */ }
+}
+function weatherExtra() {
+  const w = state.weather;
+  if (w && w.snow) return { min: CONFIG.SNOW_EXTRA_MIN, label: "雪" };
+  if (w && w.rain) return { min: CONFIG.RAIN_EXTRA_MIN, label: "雨" };
+  return { min: 0, label: "" };
+}
+
+/* ===== 家を出る目安と通知 ===== */
+// 自宅から乗る駅までの徒歩時間(各自の設定)を使って、家を出る時刻を出す。
+// 「いま家を出て乗れる最初の電車」と、「間に合う最終」の2つを示す。
+function leaveCard(okList, showLast, lastOk) {
+  state.leave = null;
+  if (!state.homeWalk || state.origin === CONFIG.STATION.st) return "";
+  const now = nowSec(), walk = state.homeWalk * 60;
+  const next = okList.find((j) => j.dep - walk >= now);
+  if (!next) {
+    return `<div class="goal leave" aria-live="polite"><b>家を出る目安</b><div>いまから家を出て、間に合う電車は見つかりません(徒歩${state.homeWalk}分で計算)。</div></div>`;
+  }
+  state.leave = { at: next.dep - walk, dep: next.dep };
+  const last = showLast && lastOk && lastOk !== next && lastOk.dep - walk >= now
+    ? `<div class="sub">間に合う最終(${fmtHM(lastOk.dep)}発)なら、<b>${fmtHM(lastOk.dep - walk)}</b> までに家を出る</div>` : "";
+  return `<div class="goal leave" aria-live="polite"><b>家を出る目安</b>
+    <div>${fmtHM(next.dep)}発の電車に乗るなら、<b>${fmtHM(next.dep - walk)}</b> までに家を出る
+      <span class="leavecd" data-leave="${next.dep - walk}"></span></div>${last}
+    <div class="sub">自宅から駅まで徒歩${state.homeWalk}分で計算しています</div></div>`;
+}
+// 出発の少し前に、端末へ通知する(このページを開いている間だけ届く)
+function maybeNotify() {
+  const L = state.leave;
+  if (!L || !state.notifyMin || !("Notification" in window) || Notification.permission !== "granted") return;
+  const left = L.at - nowSec();
+  if (left > state.notifyMin * 60 || left < -60 || state.notified === L.dep) return;
+  state.notified = L.dep;
+  const title = "そろそろ家を出る時間です";
+  const body = `${fmtHM(L.dep)}発の電車に乗るには、あと${Math.max(0, Math.round(left / 60))}分で出発です`;
+  try {
+    if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+      navigator.serviceWorker.ready.then((r) => r.showNotification(title, { body, tag: "leave" })).catch(() => { try { new Notification(title, { body }); } catch { /* 通知できない端末 */ } });
+    } else new Notification(title, { body });
+  } catch { /* 通知できない端末 */ }
 }
 
 /* ===== 他の駅から来るときの列車探し ===== */
@@ -733,13 +884,14 @@ function journeyBoard(judge, limit) {
   const lastOk = okList.length ? okList[okList.length - 1] : null;
   // 「最終」は、そのあとに出る遅刻の列車が見つかっているときだけ示す(まだ見えていない列車があるため)
   const showLast = lastOk && list.some((j) => j.dep > lastOk.dep && j.arr > limit);
+  const leave = leaveCard(okList, showLast, lastOk);
   list = list.slice(0, Math.min(10, Math.max(6, lastOk ? list.indexOf(lastOk) + 3 : 6)));
   const body = list.length
     ? `<ul>${list.map((j, i) => journeyRow(j, i === 0, judge, limit, showLast && j === lastOk)).join("")}</ul>`
     : `<p class="empty">いま探せる範囲に、${esc(CONFIG.STATION.name)}駅に行ける列車は見つかりません。</p>`;
   const note = `<p class="note">いま走っている列車と、運用表から分かる折り返し予定の列車(「折り返し予定」と表示)から探しています。折り返し予定の列車は、運用表が実際と違う場合があります。
     乗り換えは${esc(hubList().map((h) => h.name).join("・"))}の各駅で、最大2回まで乗り換えられます(調布で逆方向に乗り換えるときだけ3分以上を見込み、それ以外は対面乗り換えを想定。調布以外で逆方向へ戻る乗り換えはしません)。JRなど京王線以外からの乗り換えには対応していません。</p>`;
-  return `<section class="board">${head}${body}${note}</section>`;
+  return `${leave}<section class="board">${head}${body}${note}</section>`;
 }
 
 function journeyRow(j, first, judge, limit, isLast) {
@@ -763,16 +915,14 @@ function journeyRow(j, first, judge, limit, isLast) {
   const delay = Math.max(...trs.map((t) => parseInt(t.dl, 10) || 0));
   let cls = "", badge = "";
   if (judge) {
-    const margin = Math.round((limit - j.arr) / 60);
-    if (j.arr <= limit) { cls = "ok"; badge = `<span class="badge">間に合う(あと${margin}分余裕)</span>`; }
-    else { cls = "late"; badge = `<span class="badge">遅刻の可能性</span>`; }
+    ({ cls, badge } = judgeOf(j.arr, limit, j.legs.length));
     if (isLast) badge += `<span class="badge last">間に合う最終</span>`;
   }
   return `<li class="row ${cls} ${first ? "first" : ""}">
     <span class="chips">${trs.map(chip).join("")}</span>
     <span><span class="dest">${esc(title)}</span>${badge}</span>
     <span class="eta" data-eta="${j.dep}"></span>
-    <span class="meta">${esc(meta)} ${trs.some((t) => t.predicted) ? "<span class=\"delay\" style=\"color:var(--sub)\">折り返し予定</span> " : ""}${delay > 0 ? `<span class="delay">約${delay}分遅れ</span>` : ""}</span>
+    <span class="meta">${esc(meta)} ${trs.some((t) => t.predicted) ? "<span class=\"delay\" style=\"color:var(--sub)\">折り返し予定</span> " : ""}${trs.some((t) => t.swap) ? "<span class=\"swaptag\">車両交換のため若葉台に臨時停車する可能性があります</span> " : ""}${delay > 0 ? `<span class="delay">約${delay}分遅れ</span>` : ""}</span>
     <span class="meta">${j.legs.map((l, k) => crowdHtml(l, j.legs.length > 1 ? `${k + 1}本目 ` : "")).join("")}</span>
   </li>`;
 }
@@ -1035,17 +1185,13 @@ function rowHtml(t, first, judge, limit) {
   const dest = destLabel(destName);
   const where = t.predicted ? "折り返し予定(まだ位置情報に出ていません)" : state.cfg.pos[t.posId] ? (t.atStation ? `${state.cfg.pos[t.posId]}駅に停車中` : `${state.cfg.pos[t.posId]}を走行中`) : "";
   let cls = "", badge = "";
-  if (judge) {
-    const margin = Math.round((limit - t.eta) / 60);
-    if (t.eta <= limit) { cls = "ok"; badge = `<span class="badge">間に合う(あと${margin}分余裕)</span>`; }
-    else { cls = "late"; badge = `<span class="badge">遅刻の可能性</span>`; }
-  }
+  if (judge) ({ cls, badge } = judgeOf(t.eta, limit, 1));
   const delay = t.delay > 0 ? `<span class="delay">約${t.delay}分遅れ</span> ` : "";
   return `<li class="row ${cls} ${first ? "first" : ""}">
     <span class="chip ${esc(typeCls(t, sy))}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>
     <span><span class="dest">${esc(dest)}</span>${badge}</span>
     <span class="eta" data-eta="${t.eta}"></span>
-    <span class="meta">${esc(CONFIG.STATION.name)}着 ${fmtHM(t.eta)} ${delay}${esc(where)}</span>
+    <span class="meta">${esc(CONFIG.STATION.name)}着 ${fmtHM(t.eta)} ${delay}${t.swap ? `<span class="swaptag">車両交換のため若葉台に臨時停車する可能性があります</span> ` : ""}${esc(where)}</span>
     ${t.ti > 0 ? `<span class="meta">${crowdHtml(arrivalLeg(t), "")}</span>` : ""}
   </li>`;
 }
@@ -1055,6 +1201,11 @@ function tick() {
   document.querySelectorAll("[data-eta]").forEach((el) => {
     el.textContent = fmtCountdown(Number(el.dataset.eta) - now);
   });
+  document.querySelectorAll("[data-leave]").forEach((el) => {
+    const left = Number(el.dataset.leave) - now;
+    el.textContent = left <= 0 ? "いま出発!" : `あと${fmtCountdown(left)}`;
+  });
+  maybeNotify();
 }
 
 /* ===== 自動更新(通信量を抑える) =====
@@ -1130,6 +1281,32 @@ $("#origin").addEventListener("change", (e) => {
 });
 
 $("#delayLink").href = CONFIG.DELAY_PAGE;
+$("#homeWalk").innerHTML = [0, ...Array.from({ length: 30 }, (_, i) => i + 1)].map((n) => `<option value="${n}">${n ? `${n}分` : "設定しない"}</option>`).join("");
+$("#homeWalk").value = String(state.homeWalk);
+$("#homeWalk").addEventListener("change", () => { state.homeWalk = Number($("#homeWalk").value) || 0; store.set("homeWalk", String(state.homeWalk)); render(); });
+$("#notifyMin").innerHTML = [[0, "通知しない"], [5, "5分前"], [10, "10分前"], [15, "15分前"]].map(([n, l]) => `<option value="${n}">${l}</option>`).join("");
+$("#notifyMin").value = String(state.notifyMin);
+$("#notifyMin").addEventListener("change", async () => {
+  state.notifyMin = Number($("#notifyMin").value) || 0;
+  store.set("notifyMin", String(state.notifyMin));
+  if (!state.notifyMin) return;
+  if (!("Notification" in window)) { $("#notifyMsg").textContent = "この端末・ブラウザでは、通知を使えません。"; return; }
+  if (Notification.permission === "default") { try { await Notification.requestPermission(); } catch { /* 許可の確認ができない */ } }
+  if (Notification.permission !== "granted") $("#notifyMsg").textContent = "通知が許可されていません。ブラウザの設定で、このサイトの通知を許可してください。";
+});
+
+// ホーム画面への追加(対応しているブラウザだけ、ボタンを出す)と、アプリとして開くための準備
+let deferredInstall = null;
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferredInstall = e; $("#installBtn").hidden = false; });
+$("#installBtn").addEventListener("click", async () => {
+  if (!deferredInstall) return;
+  deferredInstall.prompt();
+  try { await deferredInstall.userChoice; } catch { /* 選ばれなかった */ }
+  deferredInstall = null;
+  $("#installBtn").hidden = true;
+});
+if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+
 applyPatterns();
 render();
 loop();
