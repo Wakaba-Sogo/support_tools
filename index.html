@@ -209,7 +209,7 @@ const CONFIG = {
   // 乗り換えに使う駅(駅名で指定。別路線の合流や、優等種別との待ち合わせがある駅)
   // 値は、同じ方向に乗り継ぐときの最小乗り換え時間(分)。すべて対面乗り換えなので0分
   // 笹塚の「塚」の字に注意。点がある方が正式。
-  HUBS: { "笹塚": 0, "桜上水": 0, "つつじヶ丘": 0, "調布": 0, "府中": 0, "高幡不動": 0, "北野": 0, "京王多摩センター": 0 },
+  HUBS: { "笹塚": 0, "明大前": 0, "桜上水": 0, "つつじヶ丘": 0, "調布": 0, "府中": 0, "高幡不動": 0, "北野": 0, "京王多摩センター": 0 },
   // 進行方向が逆になる乗り換え(上り→下り、下り→上り)を許す駅と、そのときの最小乗り換え時間(分)。ここにない駅では逆方向への乗り換えは認めない。
   REVERSE_MIN: { "調布": 3 },
   // 対象外にする駅(乗る駅のメニューにも出さない)
@@ -289,15 +289,24 @@ async function getDias(ids) {
     const c = diaCache.get(id);
     return !c || now - c.at > (c.stops ? 30 * 60e3 : 3 * 60e3);
   });
-  const fetchIds = [...new Set(need.map(baseId))];
-  const chunks = [];
-  for (let i = 0; i < fetchIds.length; i += 12) chunks.push(fetchIds.slice(i, i + 12));
-  await Promise.all(chunks.map(async (chunk) => {
-    try {
-      const res = await api(`/api/dias?ids=${chunk.map(encodeURIComponent).join(",")}`);
-      for (const id of need) if (chunk.includes(baseId(id))) diaCache.set(id, { stops: res[baseId(id)] || null, at: now });
-    } catch { /* 取得できなかった分は、次の更新でもう一度試す */ }
-  }));
+  // まず番号そのまま(Aを含む)で取得し、見つからなかったAつきの番号だけ、Aを除いた番号で取得し直す
+  const fetchMany = async (ids) => {
+    const out = {};
+    const uniq = [...new Set(ids)], chunks = [];
+    for (let i = 0; i < uniq.length; i += 12) chunks.push(uniq.slice(i, i + 12));
+    await Promise.all(chunks.map(async (chunk) => {
+      try { Object.assign(out, await api(`/api/dias?ids=${chunk.map(encodeURIComponent).join(",")}`)); }
+      catch { /* 取得できなかった分は、次の更新でもう一度試す */ }
+    }));
+    return out;
+  };
+  const first = await fetchMany(need);
+  const retry = need.filter((id) => !first[id] && baseId(id) !== id);
+  const second = retry.length ? await fetchMany(retry.map(baseId)) : {};
+  for (const id of need) {
+    const got = first[id] || second[baseId(id)] || null;
+    if (id in first || baseId(id) in second || got) diaCache.set(id, { stops: got, at: now });
+  }
   return new Map(unique.map((id) => [id, diaCache.get(id) ? diaCache.get(id).stops : null]));
 }
 
