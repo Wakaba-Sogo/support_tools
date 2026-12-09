@@ -9,6 +9,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="登校ナビ">
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -32,7 +34,8 @@ body{
   padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 main{max-width:720px; margin:0 auto; padding:16px 14px 40px}
-h1{font-size:20px; margin:4px 0 12px}
+h1{font-size:20px; margin:4px 0 12px; display:flex; align-items:center; gap:10px}
+.logo{border-radius:6px; flex:none}
 h2{font-size:17px; margin:0}
 .sub{color:var(--sub); font-size:13px}
 label{display:block; font-size:13px; color:var(--sub); margin-bottom:2px}
@@ -118,7 +121,7 @@ footer a{color:var(--sub)}
 </head>
 <body>
 <main>
-  <h1>若葉台駅 登校ナビ</h1>
+  <h1><img class="logo" src="logo-64.png" alt="" width="32" height="32">若葉台駅 登校ナビ</h1>
   <p class="toplink"><a id="delayLink" target="_blank" rel="noopener noreferrer">遅延証明書はこちら(京王電鉄)</a>
     <button type="button" id="myPosts">混雑の投稿を管理</button></p>
 
