@@ -108,6 +108,7 @@ dialog{width:calc(100% - 28px); max-width:420px; padding:16px; color:var(--ink);
 dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog h2{margin-bottom:8px}
 .lvbtns{display:grid; gap:8px; margin:12px 0}
+.lvbtns .hint{display:block; margin-top:2px; font-size:12px; color:var(--sub)}
 .lvbtns button, .closebtn{font:inherit; padding:10px 12px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px; cursor:pointer; text-align:left}
 .closebtn{width:100%; text-align:center}
 .note-text{white-space:pre-wrap; margin-top:2px; color:var(--ink)}
@@ -224,7 +225,9 @@ const CONFIG = {
   // 運行情報の状況コード(jyokyo_1 以外のときに、画面上部に警告を出す)
   JYOKYO: { jyokyo_1: "概ね平常運行", jyokyo_2: "運転見合わせ", jyokyo_3: "一部運転見合わせ", jyokyo_4: "遅れています" },
   // 混雑度の5段階(1=いちばん空いている)
-  CROWD: ["", "とても空いている", "空いている", "ふつう", "混んでいる", "とても混んでいる"],
+  CROWD: ["", "ガラガラ", "座れる", "座れない", "肩が触れる", "身動きできない"],
+  // 投稿画面に出す目安(見えるもので判断する)
+  CROWD_HINT: ["", "座席が半分以上空いている。席を選べる", "座席に少し空きがある。立っている人は少しいる", "座席は埋まっている。立つ場所には余裕があり、体は触れない", "つり革が埋まり、人と体が触れる。スマホは何とか見られる", "体が押される。スマホを見る・降りる動作がしにくい"],
   UNKOU_PAGE: "https://www.keio.co.jp/unkou/unkou_pc.html", // 京王電鉄の公式の運行情報ページ(リンク先)
   DELAY_PAGE: "https://www.keio.co.jp/train/delay/", // 京王電鉄の遅延証明書のページ
   UNYOU_URL: "data/unyou.json", // 列車運用(どの列車が次にどの列車になるか)
@@ -1073,7 +1076,7 @@ function deviceId() {
 }
 
 let crowdTarget = null;
-$("#crowdBtns").innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" data-level="${n}"><span class="lv lv${n}">${n}</span>　${esc(CONFIG.CROWD[n])}</button>`).join("");
+$("#crowdBtns").innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" data-level="${n}"><span class="lv lv${n}">${n}</span>　<b>${esc(CONFIG.CROWD[n])}</b><span class="hint">${esc(CONFIG.CROWD_HINT[n])}</span></button>`).join("");
 $("#boards").addEventListener("click", (e) => {
   const b = e.target.closest("[data-crowd]");
   if (!b) return;
