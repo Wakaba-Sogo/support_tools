@@ -108,6 +108,10 @@ dialog{width:calc(100% - 28px); max-width:420px; padding:16px; color:var(--ink);
 dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog h2{margin-bottom:8px}
 .lvbtns{display:grid; gap:8px; margin:12px 0}
+.q{margin:0 0 12px; padding:8px 10px; border:1px solid var(--line); border-radius:8px}
+.q legend{padding:0 6px; font-weight:700; font-size:14px}
+.q label{display:block; padding:5px 0}
+#svSum{white-space:pre-wrap; font-size:13px}
 .lvbtns .hint{display:block; margin-top:2px; font-size:12px; color:var(--sub)}
 .lvbtns button, .closebtn{font:inherit; padding:10px 12px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px; cursor:pointer; text-align:left}
 .closebtn{width:100%; text-align:center}
@@ -127,7 +131,8 @@ footer a{color:var(--sub)}
 <main>
   <h1><img class="logo" src="logo-64.png" alt="" width="32" height="32"><span>若葉総合高校 通学ナビ<small class="unofficial">非公式</small></span></h1>
   <p class="toplink"><a id="delayLink" target="_blank" rel="noopener noreferrer">遅延証明書はこちら(京王電鉄)</a>
-    <button type="button" id="myPosts">混雑の投稿を管理</button></p>
+    <button type="button" id="myPosts">混雑の投稿を管理</button>
+    <button type="button" id="surveyBtn">アンケートに答える</button></p>
 
   <div class="modebar" role="group" aria-label="登校・下校">
     <button type="button" id="modeTo" aria-pressed="true">登校(若葉台へ)</button>
@@ -172,6 +177,45 @@ footer a{color:var(--sub)}
   <button type="button" class="closebtn" id="schedSave">保存</button>
   <p class="sub" id="schedMsg" role="status"></p>
   <button type="button" class="closebtn" id="schedClose">閉じる</button>
+</dialog>
+
+<dialog id="surveyDlg" aria-labelledby="surveyTitle">
+  <h2 id="surveyTitle">アンケート</h2>
+  <p class="sub">このツールを使った結果を教えてください。名前などは聞きません。回答は個人が分からない形で集計し、学校の出欠とは関係ありません。同じ日に送り直すと、前の回答を上書きします。</p>
+  <p class="sub" id="surveyDate"></p>
+  <fieldset class="q"><legend>1. 結果(必須)</legend>
+    <label><input type="radio" name="sv_result" value="ok">間に合った</label>
+    <label><input type="radio" name="sv_result" value="tight">ぎりぎり間に合った</label>
+    <label><input type="radio" name="sv_result" value="late">遅刻した</label></fieldset>
+  <fieldset class="q"><legend>2. ツールの案内どおりに動けましたか(必須)</legend>
+    <label><input type="radio" name="sv_followed" value="followed">案内どおり</label>
+    <label><input type="radio" name="sv_followed" value="slower">案内より遅くなった</label>
+    <label><input type="radio" name="sv_followed" value="unseen">案内を見ていない</label></fieldset>
+  <fieldset class="q"><legend>3. 学年(必須。次回から自動で入ります)</legend>
+    <label><input type="radio" name="sv_grade" value="1">1年</label>
+    <label><input type="radio" name="sv_grade" value="2">2年</label>
+    <label><input type="radio" name="sv_grade" value="3">3年</label>
+    <label><input type="radio" name="sv_grade" value="other">その他</label></fieldset>
+  <div id="svLate" hidden>
+    <fieldset class="q"><legend>主な原因(任意・複数選べます)</legend>
+      <label><input type="checkbox" name="sv_reason" value="delay">電車の遅れ・運転見合わせ</label>
+      <label><input type="checkbox" name="sv_reason" value="wrong">ツールの表示が実際と違った</label>
+      <label><input type="checkbox" name="sv_reason" value="slept">家を出るのが遅れた</label>
+      <label><input type="checkbox" name="sv_reason" value="walk">駅から学校までに時間がかかった</label>
+      <label><input type="checkbox" name="sv_reason" value="full">電車が混んで乗れなかった</label></fieldset>
+    <div class="field"><label for="svTrain">乗った電車(任意。例: 調布 7:11発)</label><input type="text" id="svTrain" maxlength="60"></div>
+  </div>
+  <fieldset class="q"><legend>ツールは役に立ちましたか(任意)</legend>
+    <label><input type="radio" name="sv_useful" value="5">とても役に立った</label>
+    <label><input type="radio" name="sv_useful" value="4">役に立った</label>
+    <label><input type="radio" name="sv_useful" value="3">どちらでもない</label>
+    <label><input type="radio" name="sv_useful" value="2">あまり役に立たなかった</label>
+    <label><input type="radio" name="sv_useful" value="1">役に立たなかった</label></fieldset>
+  <div class="field"><label for="svComment">気づいた点・間違っていた表示など(任意。300文字まで)</label><textarea id="svComment" rows="3" maxlength="300"></textarea></div>
+  <button type="button" class="closebtn" id="svSend">送信</button>
+  <p class="sub" id="svMsg" role="status"></p>
+  <button type="button" class="closebtn" id="svSummary" hidden>集計を見る(管理者)</button>
+  <button type="button" class="closebtn" id="svClose">閉じる</button>
 </dialog>
 
 <dialog id="myDlg" aria-labelledby="myTitle">
@@ -1146,6 +1190,62 @@ $("#rebuildBtn").addEventListener("click", async () => {
     const r = await postApi("/api/crowd/rebuild", { token: adminToken() });
     $("#myMsg").textContent = `作り直しました(投稿${r.posts}件から、基本データ${r.adopted}件)。`;
   } catch { $("#myMsg").textContent = "作り直せませんでした。"; }
+});
+
+/* ===== アンケート ===== */
+const SV_RESULT = { ok: "間に合った", tight: "ぎりぎり", late: "遅刻" };
+const SV_FOLLOWED = { followed: "案内どおり", slower: "案内より遅くなった", unseen: "案内を見ていない" };
+const SV_GRADE = { 1: "1年", 2: "2年", 3: "3年", other: "その他" };
+const SV_REASON = { delay: "電車の遅れ", wrong: "ツールの表示が違った", slept: "家を出るのが遅れた", walk: "駅から学校に時間", full: "混んで乗れなかった" };
+const svVal = (name) => { const e = document.querySelector(`input[name=${name}]:checked`); return e ? e.value : ""; };
+function svToggle() { $("#svLate").hidden = !["tight", "late"].includes(svVal("sv_result")); }
+$("#surveyBtn").addEventListener("click", () => {
+  $("#surveyDate").textContent = `日付: ${jstDate()}(自動で入ります)`;
+  const g = store.get("grade", "");
+  document.querySelectorAll("input[name=sv_grade]").forEach((e) => { e.checked = e.value === g; });
+  $("#svMsg").textContent = "";
+  $("#svSummary").hidden = !adminToken();
+  svToggle();
+  $("#surveyDlg").showModal();
+});
+document.querySelectorAll("input[name=sv_result]").forEach((e) => e.addEventListener("change", svToggle));
+$("#svClose").addEventListener("click", () => $("#surveyDlg").close());
+$("#svSend").addEventListener("click", async () => {
+  const result = svVal("sv_result"), followed = svVal("sv_followed"), grade = svVal("sv_grade"), msg = $("#svMsg");
+  if (!result || !followed || !grade) { msg.textContent = "1・2・3(結果・案内どおりか・学年)は必ず選んでください。"; return; }
+  store.set("grade", grade); // 次回のために、学年を覚えておく
+  const late = !$("#svLate").hidden;
+  msg.textContent = "送信中…";
+  try {
+    await postApi("/api/survey", {
+      device: deviceId(), date: jstDate(), result, followed, grade,
+      reasons: late ? [...document.querySelectorAll("input[name=sv_reason]:checked")].map((e) => e.value) : [],
+      train: late ? $("#svTrain").value : "", useful: svVal("sv_useful") || null, comment: $("#svComment").value,
+    });
+    msg.textContent = "ありがとうございました。送信しました。";
+    document.querySelectorAll("input[name=sv_result],input[name=sv_followed],input[name=sv_useful],input[name=sv_reason]").forEach((e) => { e.checked = false; });
+    $("#svTrain").value = ""; $("#svComment").value = ""; svToggle();
+  } catch (e) {
+    msg.textContent = String(e.message) === "429" ? "送信が多すぎます。少し待ってからもう一度送ってください。" : "送信できませんでした。電波のよいところで、もう一度送ってください。";
+  }
+});
+$("#svSummary").addEventListener("click", async () => {
+  const msg = $("#svMsg");
+  msg.textContent = "読み込み中…";
+  try {
+    const r = await postApi("/api/survey/summary", { token: adminToken() });
+    const fmt = (obj, names) => Object.keys(names).map((k) => `${names[k]} ${obj[k] || 0}`).join(" / ");
+    msg.id = "svMsg";
+    msg.innerHTML = "";
+    const pre = document.createElement("div");
+    pre.id = "svSum";
+    pre.textContent = [
+      `回答 ${r.n}件(直近500件まで)`, `結果: ${fmt(r.result, SV_RESULT)}`, `案内: ${fmt(r.followed, SV_FOLLOWED)}`, `学年: ${fmt(r.grade, SV_GRADE)}`,
+      `原因: ${fmt(r.reasons, SV_REASON)}`, `役に立った度の平均: ${r.usefulAvg == null ? "なし" : r.usefulAvg}`, "",
+      ...r.recent.map((x) => `${x.date} ${SV_RESULT[x.result] || ""} ${x.train ? "[" + x.train + "] " : ""}${x.comment}`),
+    ].join("\n");
+    msg.appendChild(pre);
+  } catch { msg.textContent = "集計を読み込めませんでした。"; }
 });
 
 /* ===== 特別日程の管理(管理者) ===== */
