@@ -402,6 +402,9 @@ async function manageCrowd(request, env, cors, pathname) {
 // アンケート。
 //   POST /api/survey          {device, date, result, followed, grade, reasons[], train, useful, comment}  回答(同じ日は上書き)
 //   POST /api/survey/summary  {token}  管理人: 集計と、直近の自由記述
+//   POST /api/survey/mine     {device}  自分の回答の一覧
+//   POST /api/survey/list     {token}   管理人: 全員の回答の一覧
+//   POST /api/survey/delete   {id, device|token}  回答の削除(本人は自分の分だけ、管理人はどれでも)
 const SURVEY = {
   result: ["ok", "tight", "late"], followed: ["followed", "slower", "unseen"], grade: ["1", "2", "3", "other"],
   reasons: ["delay", "wrong", "slept", "walk", "full"],
@@ -412,8 +415,9 @@ async function manageSurvey(request, env, cors, pathname) {
   try { b = await request.json(); } catch { return json({ error: "bad_request" }, 400, cors); }
   const now = Math.floor(Date.now() / 1000);
 
-  if (pathname === "/api/survey/summary") {
-    const token = String(b.token || "");
+  // 管理人の確認(間違いが続くと、1時間止める)。確認に通れば null、通らなければ返す応答。
+  const token = String(b.token || "");
+  const checkAdmin = async () => {
     const failKey = `f:${await shortHash(request.headers.get("CF-Connecting-IP") || "")}`;
     const fails = (await env.DB.prepare("SELECT COUNT(*) AS c FROM rate WHERE k = ? AND ts > ?").bind(failKey, now - 3600).first()).c;
     if (fails >= 10) return json({ error: "too_many" }, 429, cors);
@@ -421,6 +425,40 @@ async function manageSurvey(request, env, cors, pathname) {
       await env.DB.prepare("INSERT INTO rate (k, ts) VALUES (?, ?)").bind(failKey, now).run();
       return json({ error: "forbidden" }, 403, cors);
     }
+    return null;
+  };
+  const device0 = String(b.device || "");
+  const owner0 = /^[0-9a-fA-F-]{16,64}$/.test(device0) ? await ownerOf(device0) : null;
+
+  if (pathname === "/api/survey/mine") { // 自分の回答(直近60日)
+    if (!owner0) return json({ error: "bad_request" }, 400, cors);
+    const { results } = await env.DB.prepare("SELECT rowid AS id, date, result, followed, grade, train, comment FROM survey WHERE owner = ? AND created > ? ORDER BY created DESC LIMIT 60")
+      .bind(owner0, now - 60 * 86400).all();
+    return json({ items: results }, 200, cors);
+  }
+  if (pathname === "/api/survey/list") { // 管理人: 全員の回答(新しい順に200件)
+    const deny = await checkAdmin();
+    if (deny) return deny;
+    const { results } = await env.DB.prepare("SELECT rowid AS id, date, result, followed, grade, train, comment FROM survey ORDER BY created DESC LIMIT 200").all();
+    return json({ items: results }, 200, cors);
+  }
+  if (pathname === "/api/survey/delete") { // 本人は自分の回答だけ、管理人はどれでも
+    const id = Number(b.id);
+    if (!Number.isInteger(id)) return json({ error: "bad_request" }, 400, cors);
+    let res;
+    if (token) {
+      const deny = await checkAdmin();
+      if (deny) return deny;
+      res = await env.DB.prepare("DELETE FROM survey WHERE rowid = ?").bind(id).run();
+    } else {
+      if (!owner0) return json({ error: "forbidden" }, 403, cors);
+      res = await env.DB.prepare("DELETE FROM survey WHERE rowid = ? AND owner = ?").bind(id, owner0).run();
+    }
+    return json({ deleted: res.meta.changes }, 200, cors);
+  }
+  if (pathname === "/api/survey/summary") {
+    const deny = await checkAdmin();
+    if (deny) return deny;
     const { results } = await env.DB.prepare("SELECT date, result, followed, grade, reasons, train, useful, comment FROM survey ORDER BY created DESC LIMIT 500").all();
     const tally = (key) => results.reduce((m, r) => ((m[r[key]] = (m[r[key]] || 0) + 1), m), {});
     const reasons = {};
