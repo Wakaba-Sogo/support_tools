@@ -327,7 +327,7 @@ async function manageSchedule(request, env, cors, pathname) {
     const raw = Array.isArray(b.patterns) ? b.patterns.slice(0, 8) : [];
     const patterns = raw
       .map((p) => ({ label: String((p && p.label) || "").trim().slice(0, 30), deadline: String((p && p.deadline) || "").trim() }))
-      .filter((p) => p.label && TIME_RE.test(p.deadline));
+      .filter((p) => p.label && (p.deadline === "" || TIME_RE.test(p.deadline))); // deadline が空 = 登校しない日
     if (!name || patterns.length === 0 || patterns.length !== raw.length) return json({ error: "bad_request" }, 400, cors);
     const json_ = JSON.stringify({ p: patterns, note });
     await env.DB.batch([
