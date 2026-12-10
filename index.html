@@ -214,6 +214,8 @@ footer a{color:var(--sub)}
   <div class="field"><label for="svComment">気づいた点・間違っていた表示など(任意。300文字まで)</label><textarea id="svComment" rows="3" maxlength="300"></textarea></div>
   <button type="button" class="closebtn" id="svSend">送信</button>
   <p class="sub" id="svMsg" role="status"></p>
+  <h3 id="svListTitle">自分の回答</h3>
+  <ul id="svList"></ul>
   <button type="button" class="closebtn" id="svSummary" hidden>集計を見る(管理者)</button>
   <button type="button" class="closebtn" id="svClose">閉じる</button>
 </dialog>
@@ -1199,6 +1201,23 @@ const SV_GRADE = { 1: "1年", 2: "2年", 3: "3年", other: "その他" };
 const SV_REASON = { delay: "電車の遅れ", wrong: "ツールの表示が違った", slept: "家を出るのが遅れた", walk: "駅から学校に時間", full: "混んで乗れなかった" };
 const svVal = (name) => { const e = document.querySelector(`input[name=${name}]:checked`); return e ? e.value : ""; };
 function svToggle() { $("#svLate").hidden = !["tight", "late"].includes(svVal("sv_result")); }
+async function loadSvList() {
+  const admin = !!adminToken(), ul = $("#svList");
+  $("#svListTitle").textContent = admin ? "全員の回答(管理者)" : "自分の回答(送信した内容を削除できます)";
+  try {
+    const r = await postApi(admin ? "/api/survey/list" : "/api/survey/mine", admin ? { token: adminToken() } : { device: deviceId() });
+    ul.innerHTML = r.items.length ? r.items.map((x) => `<li class="mypost"><span>${esc(x.date)} ${esc(SV_RESULT[x.result] || "")}・${esc(SV_FOLLOWED[x.followed] || "")}・${esc(SV_GRADE[x.grade] || "")}${x.train ? `<br><span class="sub">電車: ${esc(x.train)}</span>` : ""}${x.comment ? `<br><span class="sub">${esc(x.comment.length > 60 ? x.comment.slice(0, 60) + "…" : x.comment)}</span>` : ""}</span>
+      <button type="button" data-svdel="${x.id}">削除</button></li>`).join("") : `<li class="sub">回答はありません。</li>`;
+  } catch { ul.innerHTML = `<li class="sub">一覧を読み込めませんでした。</li>`; }
+}
+$("#svList").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-svdel]");
+  if (!b || !confirm("この回答を削除しますか?")) return;
+  try {
+    await postApi("/api/survey/delete", { id: Number(b.dataset.svdel), ...(adminToken() ? { token: adminToken() } : { device: deviceId() }) });
+    loadSvList();
+  } catch { $("#svMsg").textContent = "削除できませんでした。"; }
+});
 $("#surveyBtn").addEventListener("click", () => {
   $("#surveyDate").textContent = `日付: ${jstDate()}(自動で入ります)`;
   const g = store.get("grade", "");
@@ -1207,6 +1226,7 @@ $("#surveyBtn").addEventListener("click", () => {
   $("#svSummary").hidden = !adminToken();
   svToggle();
   $("#surveyDlg").showModal();
+  $("#svList").innerHTML = ""; loadSvList();
 });
 document.querySelectorAll("input[name=sv_result]").forEach((e) => e.addEventListener("change", svToggle));
 $("#svClose").addEventListener("click", () => $("#surveyDlg").close());
@@ -1224,7 +1244,7 @@ $("#svSend").addEventListener("click", async () => {
     });
     msg.textContent = "ありがとうございました。送信しました。";
     document.querySelectorAll("input[name=sv_result],input[name=sv_followed],input[name=sv_useful],input[name=sv_reason]").forEach((e) => { e.checked = false; });
-    $("#svTrain").value = ""; $("#svComment").value = ""; svToggle();
+    $("#svTrain").value = ""; $("#svComment").value = ""; svToggle(); loadSvList();
   } catch (e) {
     msg.textContent = String(e.message) === "429" ? "送信が多すぎます。少し待ってからもう一度送ってください。" : "送信できませんでした。電波のよいところで、もう一度送ってください。";
   }
