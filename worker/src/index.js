@@ -38,6 +38,7 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
     const { pathname } = new URL(request.url);
     if (request.method === "POST" && pathname === "/api/crowd") return postCrowd(request, env, cors);
+    if (request.method === "POST" && pathname.startsWith("/api/survey")) return manageSurvey(request, env, cors, pathname);
     if (request.method === "POST" && pathname.startsWith("/api/crowd/")) return manageCrowd(request, env, cors, pathname);
     if (request.method === "POST" && pathname.startsWith("/api/schedule/")) return manageSchedule(request, env, cors, pathname);
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, cors);
@@ -282,7 +283,10 @@ async function cleanupOld(env, all = false) {
     env.DB.prepare("DELETE FROM special_days WHERE date < ?").bind(ymdJst(now - SPECIAL_KEEP_DAYS * 86400)),
     env.DB.prepare("DELETE FROM rate WHERE ts < ?").bind(now - 3600),
   ];
-  if (all) stmts.push(env.DB.prepare("DELETE FROM posts WHERE created < ?").bind(now - BASE.keepDays * 86400));
+  if (all) {
+    stmts.push(env.DB.prepare("DELETE FROM posts WHERE created < ?").bind(now - BASE.keepDays * 86400));
+    stmts.push(env.DB.prepare("DELETE FROM survey WHERE created < ?").bind(now - 365 * 86400)); // アンケートは1年で消す
+  }
   await env.DB.batch(stmts);
 }
 
@@ -393,6 +397,67 @@ async function manageCrowd(request, env, cors, pathname) {
     return json({ deleted: res.meta.changes }, 200, cors);
   }
   return json({ error: "not_found" }, 404, cors);
+}
+
+// アンケート。
+//   POST /api/survey          {device, date, result, followed, grade, reasons[], train, useful, comment}  回答(同じ日は上書き)
+//   POST /api/survey/summary  {token}  管理人: 集計と、直近の自由記述
+const SURVEY = {
+  result: ["ok", "tight", "late"], followed: ["followed", "slower", "unseen"], grade: ["1", "2", "3", "other"],
+  reasons: ["delay", "wrong", "slept", "walk", "full"],
+};
+async function manageSurvey(request, env, cors, pathname) {
+  if (!env.DB) return json({ error: "not_configured" }, 503, cors);
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "bad_request" }, 400, cors); }
+  const now = Math.floor(Date.now() / 1000);
+
+  if (pathname === "/api/survey/summary") {
+    const token = String(b.token || "");
+    const failKey = `f:${await shortHash(request.headers.get("CF-Connecting-IP") || "")}`;
+    const fails = (await env.DB.prepare("SELECT COUNT(*) AS c FROM rate WHERE k = ? AND ts > ?").bind(failKey, now - 3600).first()).c;
+    if (fails >= 10) return json({ error: "too_many" }, 429, cors);
+    if (!env.ADMIN_TOKEN || !token || (await shortHash(token)) !== (await shortHash(env.ADMIN_TOKEN))) {
+      await env.DB.prepare("INSERT INTO rate (k, ts) VALUES (?, ?)").bind(failKey, now).run();
+      return json({ error: "forbidden" }, 403, cors);
+    }
+    const { results } = await env.DB.prepare("SELECT date, result, followed, grade, reasons, train, useful, comment FROM survey ORDER BY created DESC LIMIT 500").all();
+    const tally = (key) => results.reduce((m, r) => ((m[r[key]] = (m[r[key]] || 0) + 1), m), {});
+    const reasons = {};
+    for (const r of results) for (const x of JSON.parse(r.reasons || "[]")) reasons[x] = (reasons[x] || 0) + 1;
+    const useful = results.filter((r) => r.useful).map((r) => r.useful);
+    return json({
+      n: results.length, result: tally("result"), followed: tally("followed"), grade: tally("grade"), reasons,
+      usefulAvg: useful.length ? Math.round((useful.reduce((a, c) => a + c, 0) / useful.length) * 10) / 10 : null,
+      recent: results.filter((r) => r.comment || r.train).slice(0, 30).map((r) => ({ date: r.date, result: r.result, train: r.train, comment: r.comment })),
+    }, 200, cors);
+  }
+  if (pathname !== "/api/survey") return json({ error: "not_found" }, 404, cors);
+
+  const device = String(b.device || "");
+  const date = String(b.date || "");
+  const reasons = [...new Set(Array.isArray(b.reasons) ? b.reasons.map(String) : [])];
+  const useful = b.useful == null || b.useful === "" ? null : Number(b.useful);
+  const ok = /^[0-9a-fA-F-]{16,64}$/.test(device)
+    && SURVEY.result.includes(b.result) && SURVEY.followed.includes(b.followed) && SURVEY.grade.includes(String(b.grade))
+    && reasons.length <= 5 && reasons.every((x) => SURVEY.reasons.includes(x))
+    && (useful === null || (Number.isInteger(useful) && useful >= 1 && useful <= 5))
+    && /^\d{4}-\d{2}-\d{2}$/.test(date);
+  if (!ok) return json({ error: "bad_request" }, 400, cors);
+  // 日付は、端末の時計のずれを見込んで、今日の前後2日までを受け付ける。範囲外なら、今日の日付にする。
+  const today = Date.parse(ymdJst(now) + "T00:00:00Z"), d = Date.parse(date + "T00:00:00Z");
+  const useDate = Number.isNaN(d) || Math.abs(d - today) > 2 * 86400e3 ? ymdJst(now) : date;
+
+  const ipKey = `v:${await shortHash(request.headers.get("CF-Connecting-IP") || "")}`;
+  const count = (await env.DB.prepare("SELECT COUNT(*) AS c FROM rate WHERE k = ? AND ts > ?").bind(ipKey, now - 3600).first()).c;
+  if (count >= 30) return json({ error: "too_many" }, 429, cors);
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR REPLACE INTO survey (owner, date, result, followed, grade, reasons, train, useful, comment, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(await ownerOf(device), useDate, b.result, b.followed, String(b.grade), JSON.stringify(reasons),
+        String(b.train || "").trim().slice(0, 60), useful, String(b.comment || "").trim().slice(0, 300), now),
+    env.DB.prepare("INSERT INTO rate (k, ts) VALUES (?, ?)").bind(ipKey, now),
+  ]);
+  return json({ ok: true }, 200, cors);
 }
 
 function json(obj, status = 200, headers = {}) {
