@@ -165,8 +165,8 @@ footer a{color:var(--sub)}
   <div class="field"><label for="schedEnd">終了日(1日だけなら空のまま)</label><input type="date" id="schedEnd"></div>
   <div class="field wds" id="schedWds"><label>対象の曜日(範囲のうち、チェックした曜日だけ登録)</label><label><input type="checkbox" value="0">日</label><label><input type="checkbox" value="1" checked>月</label><label><input type="checkbox" value="2" checked>火</label><label><input type="checkbox" value="3" checked>水</label><label><input type="checkbox" value="4" checked>木</label><label><input type="checkbox" value="5" checked>金</label><label><input type="checkbox" value="6">土</label></div>
   <div class="field"><label for="schedName">名前(例: 期末試験)</label><input type="text" id="schedName" maxlength="30"></div>
-  <div class="field"><label for="schedPats">登校時刻の選択肢(1行に1つ。「名前 時刻」の形)</label>
-    <textarea id="schedPats" rows="4" placeholder="1・2年生 8:50&#10;3年生 9:10"></textarea></div>
+  <div class="field"><label for="schedPats">登校時刻の選択肢(1行に1つ。「名前 時刻」の形。登校しない日は、時刻の代わりに「なし」)</label>
+    <textarea id="schedPats" rows="4" placeholder="1・2年生 8:50&#10;3年生 9:10&#10;オンライン学習日 なし"></textarea></div>
   <div class="field"><label for="schedNote">概要・説明(任意。画面の上部に表示されます。300文字まで)</label>
     <textarea id="schedNote" rows="3" maxlength="300" placeholder="例: 午前のみの日程です。持ち物: 筆記用具・学生証"></textarea></div>
   <button type="button" class="closebtn" id="schedSave">保存</button>
@@ -652,7 +652,8 @@ async function refresh() {
 
 function render() {
   const pat = state.patterns.find((p) => p.id === state.pattern) || state.patterns[0];
-  const deadline = parseHM(pat.deadline);
+  const noSchool = !pat.deadline; // 特別日程で、登校しない日(オンライン学習日など)
+  const deadline = noSchool ? NaN : parseHM(pat.deadline);
   const wx = weatherExtra();
   const from = state.mode === "from", T = CONFIG.STATION.st;
   const listMode = from ? state.dest === T : state.origin === T;
@@ -660,12 +661,14 @@ function render() {
   // 登校: 若葉台駅に着いていたい時刻。下校: 校門を出て歩いて若葉台駅に着く時刻(これ以降に発車する電車に乗れる)
   const reach = Math.max(nowSec(), state.gateAt || 0) + (CONFIG.WALK_MIN + wx.min) * 60;
   const limit = from ? reach : deadline - (CONFIG.WALK_MIN + CONFIG.BUFFER_MIN + wx.min) * 60;
-  const judge = from || nowSec() <= deadline; // 登校時刻を過ぎたら判定しない
+  const judge = from || (!noSchool && nowSec() <= deadline); // 登校時刻を過ぎたら判定しない
   const banner = state.special ? `<div class="sub"><b>特別日程: ${esc(state.special.name)}</b>(今日は通常と登校時刻が違います)</div>${state.special.note ? `<div class="sub note-text">${esc(state.special.note)}</div>` : ""}` : "";
 
   $("#goal").innerHTML = from
     ? `${banner}${state.gateAt && state.gateAt > nowSec() ? `${fmtHM(state.gateAt)}に` : "いま"}校門を出ると、${esc(CONFIG.STATION.name)}駅に <b>${fmtHM(reach)}</b> ごろ着きます
     <div class="sub">徒歩${CONFIG.WALK_MIN}分${wx.min ? ` + ${wx.label}のための${wx.min}分` : ""}。これより後に発車する電車に乗れます</div>`
+    : noSchool ? `${banner}<b>この日は登校しません</b>(${esc(pat.label.replace(/[(（]登校なし[)）]$/, ""))})
+    <div class="sub">登校時刻はありません。電車の時刻だけ表示します</div>`
     : `${banner}${esc(CONFIG.STATION.name)}駅に <b>${fmtHM(limit)}</b> までに着けば間に合います
     <div class="sub">${pat.deadline} − 徒歩${CONFIG.WALK_MIN}分 − 余裕${CONFIG.BUFFER_MIN}分${wx.min ? ` − ${wx.label}のための余裕${wx.min}分` : ""}</div>`;
 
@@ -1150,9 +1153,9 @@ $("#rebuildBtn").addEventListener("click", async () => {
 function parseSchedLines(text) {
   const out = [];
   for (const line of text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
-    const m = /^(.+?)[\s,、]+(\d{1,2}:\d{2})\s*(まで)?$/.exec(line);
+    const m = /^(.+?)[\s,、]+(?:(\d{1,2}:\d{2})\s*(?:まで)?|(?:登校なし|なし|空欄|-|ー))$/.exec(line);
     if (!m) return null;
-    out.push({ label: m[1].trim(), deadline: m[2] });
+    out.push({ label: m[1].trim(), deadline: m[2] || "" }); // 時刻の代わりに「なし」と書くと、登校しない日(時刻は空欄)
   }
   return out.length ? out : null;
 }
@@ -1186,7 +1189,7 @@ function renderSchedList() {
     ? schedGroups.map((g, i) => {
       const first = g.dates[0], last = g.dates[g.dates.length - 1];
       const when = g.dates.length === 1 ? first : `${first}〜${last}(${g.dates.length}日)`;
-      return `<li class="mypost"><span>${esc(when)} ${esc(g.name)}<br><span class="sub">${esc(g.patterns.map((p) => `${p.label} ${p.deadline}`).join(" / "))}</span>${g.note ? `<br><span class="sub">説明: ${esc(g.note.length > 40 ? g.note.slice(0, 40) + "…" : g.note)}</span>` : ""}</span>
+      return `<li class="mypost"><span>${esc(when)} ${esc(g.name)}<br><span class="sub">${esc(g.patterns.map((p) => `${p.label} ${p.deadline || "登校なし"}`).join(" / "))}</span>${g.note ? `<br><span class="sub">説明: ${esc(g.note.length > 40 ? g.note.slice(0, 40) + "…" : g.note)}</span>` : ""}</span>
         <span><button type="button" data-sedit="${i}">編集</button> <button type="button" data-sdel="${i}">削除</button></span></li>`;
     }).join("")
     : `<li class="sub">これから先の特別日程は登録されていません。</li>`;
@@ -1211,7 +1214,7 @@ $("#schedList").addEventListener("click", async (e) => {
     document.querySelectorAll("#schedWds input").forEach((c) => { c.checked = wds.has(Number(c.value)); });
     $("#schedName").value = g.name;
     $("#schedNote").value = g.note || "";
-    $("#schedPats").value = g.patterns.map((p) => `${p.label} ${p.deadline}`).join("\n");
+    $("#schedPats").value = g.patterns.map((p) => `${p.label} ${p.deadline || "なし"}`).join("\n");
     $("#schedMsg").textContent = "内容を読み込みました。直して「保存」を押してください。";
   } else if (del) {
     const g = schedGroups[Number(del.dataset.sdel)];
@@ -1345,7 +1348,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) resu
 // 特別日程の日は、管理者が登録した選択肢に置き換わる。通常の選択を上書きしないよう、保存先は別にする。
 function applyPatterns() {
   const sp = state.special;
-  state.patterns = sp ? sp.patterns.map((p, i) => ({ id: `s${i}`, label: `${p.label}(${p.deadline}まで)`, deadline: p.deadline })) : CONFIG.PATTERNS;
+  state.patterns = sp ? sp.patterns.map((p, i) => ({ id: `s${i}`, label: p.deadline ? `${p.label}(${p.deadline}まで)` : `${p.label}(登校なし)`, deadline: p.deadline })) : CONFIG.PATTERNS;
   const saved = store.get(sp ? "pattern_special" : "pattern", "");
   state.pattern = state.patterns.some((p) => p.id === saved) ? saved : state.patterns[0].id;
   const sel = $("#pattern");
