@@ -715,6 +715,7 @@ async function refresh() {
         const sts = stops.filter((x) => x.pa === "1").map((x) => x.st); // 停まる駅の並び(混雑度の探索・投稿に使う)
         const ti = sts.indexOf(T);
         if (from && ti >= sts.length - 1) return null; // 若葉台が終点の列車には、若葉台から乗れない
+        if (from && passedStation(t, stops, T)) return null; // 現在位置から、もう若葉台を発車している
         const sched = from ? depT(stop) : arrT(stop);
         const delay = parseInt(t.dl, 10) || 0;
         return { ...t, ki: t.predicted ? deriveKi(stops) : t.ki, sched, delay, eta: sched + delay * 60, sts, ti };
@@ -942,6 +943,29 @@ function linerRule(t, list) {
   return { hide: true };
 }
 
+// 走っている列車の現在位置から、その駅をもう発車したかを調べる。位置が分からないときは false(時刻での判定に任せる)
+function passedStation(t, stops, st) {
+  if (!t || t.predicted || !t.posId || !stops) return false;
+  const at = (id) => stops.findIndex((x) => x.st === id);
+  const iSt = at(st);
+  if (iSt < 0) return false;
+  const e = /^E0*(\d+)$/.exec(t.posId);
+  if (t.atStation) return !!e && at(e[1]) > iSt; // 駅にいて、その駅より先なら、発車したあと
+  const name = state.cfg.pos[t.posId] || "";
+  const parts = name.split(/[～〜~]/).map((x) => normName(x.trim()));
+  if (parts.length !== 2) return false;
+  if (!state.nameSt) { // 駅名 -> 駅番号(京王線系統の駅)
+    state.nameSt = new Map();
+    for (const q of state.cfg.pos_list) {
+      const m = q.kind === "駅" && /^E0(\d\d)$/.exec(q.ID || "");
+      if (m && !state.nameSt.has(normName(q.name))) state.nameSt.set(normName(q.name), String(parseInt(m[1], 10)));
+    }
+  }
+  const a = at(state.nameSt.get(parts[0])), b = at(state.nameSt.get(parts[1]));
+  if (a < 0 || b < 0) return false;
+  return Math.min(a, b) >= iSt; // その駅から先の駅間にいる
+}
+
 function findJourneys(trains, dias, o, target) {
   const T = target || CONFIG.STATION.st, now = nowSec(); // 登校は若葉台が目的地、下校は選んだ駅が目的地
   const hubMap = new Map(hubList().filter((h) => h.st !== o && h.st !== T).map((h) => [h.st, h]));
@@ -968,7 +992,7 @@ function findJourneys(trains, dias, o, target) {
       if (!m) continue;
       minOrd = lineOrder(m[1]);
     }
-    recs.push({ t, list, idx, minOrd, sts: list.map((x) => x.st) });
+    recs.push({ t, stops, list, idx, minOrd, sts: list.map((x) => x.st) });
   }
 
   const dirOf = (list, i, j) => {
@@ -981,6 +1005,7 @@ function findJourneys(trains, dias, o, target) {
   for (const r1 of recs) {
     const io = r1.idx.get(o);
     if (io === undefined || io >= r1.list.length - 1 || r1.list[io].dep - now <= -30) continue;
+    if (passedStation(r1.t, r1.stops, r1.list[io].st)) continue; // 現在位置から、もう乗る駅を発車している
     if (r1.minOrd !== null && lineOrder(r1.list[io].st) < r1.minOrd) continue; // 京王ライナーは、座席指定券なしで乗れる区間だけ
 
     const leg = (r, i, j) => ({
@@ -1039,6 +1064,7 @@ function findJourneys(trains, dias, o, target) {
           const i = r.idx.get(f.st);
           if (i === undefined || i >= r.list.length - 1) continue;
           if (r.minOrd !== null && lineOrder(r.list[i].st) < r.minOrd) continue;
+          if (passedStation(r.t, r.stops, r.list[i].st)) continue;
           // 乗り継ぐ列車の進行方向が、いま乗ってきた方向と逆かどうかで、乗り換え時間を変える
           const nd = dirOf(r.list, i, i + 1);
           const reverse = f.dir && nd && nd !== f.dir;
