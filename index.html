@@ -903,11 +903,11 @@ function hubList() {
     if (p.kind !== "駅") continue;
     const name = normName(p.name);
     if (!(name in CONFIG.HUBS)) continue;
-    const m = /^E0*(\d+)$/.exec(p.ID || "");
+    const m = /^E0(\d\d)$/.exec(p.ID || ""); // 京王線系統の駅だけ(井の頭線などの同名の駅を除く)
     if (!m) continue;
-    const st = m[1];
-    if (seen.has(st)) continue;
-    seen.add(st);
+    const st = String(parseInt(m[1], 10));
+    if (seen.has(st) || seen.has(name)) continue;
+    seen.add(st); seen.add(name);
     out.push({ st, name, min: CONFIG.HUBS[name] });
   }
   return out;
@@ -1475,7 +1475,15 @@ function posText(t) {
   if (t.predicted) return "折り返し予定(まだ位置情報に出ていません)";
   const name = state.cfg.pos[t.posId];
   if (!name) return "";
-  return t.atStation ? `${name}駅に停車中` : `${name}${/間$/.test(name) ? "" : "駅間"}を走行中`;
+  if (t.atStation) {
+    // 駅の位置にいても、その列車が止まらない駅(時刻表で「通過」の駅)なら、「通過中」と出す
+    const m = /^E0*(\d+)$/.exec(t.posId || "");
+    const stops = diaCache.get(t.tr) ? diaCache.get(t.tr).stops : null;
+    const e = m && stops ? stops.find((x) => x.st === m[1]) : null;
+    if (e && e.pa !== "1" && !t.swap) return `${name}駅を通過中`;
+    return `${name}駅に停車中`;
+  }
+  return `${name}${/間$/.test(name) ? "" : "駅間"}を走行中`;
 }
 
 function rowHtml(t, first, judge, limit) {
@@ -1591,6 +1599,7 @@ $("#mdAdd").addEventListener("click", () => {
   if (all.length >= 30) { msg.textContent = "登録できるのは30件までです。不要なものを削除してください。"; return; }
   all.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), start, end, wds, label, deadline: none ? "" : time });
   saveMyDays(all);
+  store.set(state.special ? "pattern_special" : "pattern", `m${all[all.length - 1].id}`); // 追加した日程を選んだ状態にする
   msg.textContent = "追加しました。";
   $("#mdLabel").value = ""; $("#mdTime").value = ""; $("#mdNone").checked = false;
   renderMyDays(); applyPatterns(); render();
@@ -1600,10 +1609,11 @@ function applyPatterns() {
   // 特別日程がない土日祝日は、登校のない日として扱う(土曜登校などは、特別日程として登録する)
   const off = !sp && dayType() === "holiday";
   state.patterns = off ? [{ id: "off", label: "土日祝日(登校なし)", deadline: "" }] : sp ? sp.patterns.map((p, i) => ({ id: `s${i}`, label: p.deadline ? `${p.label}(${p.deadline}まで)` : `${p.label}(登校なし)`, deadline: p.deadline })) : CONFIG.PATTERNS;
-  // 自分で追加した日程(この端末だけ)を、今ある選択肢のあとに足す
-  state.patterns = [...state.patterns, ...myDaysFor(jstDate())];
+  // 自分で追加した日程(この端末だけ)を、今ある選択肢の前に足す
+  const mine = myDaysFor(jstDate());
+  state.patterns = [...mine, ...state.patterns]; // 自分で追加した日程は、いちばん上に出す
   const saved = store.get(sp ? "pattern_special" : "pattern", "");
-  state.pattern = state.patterns.some((p) => p.id === saved) ? saved : state.patterns[0].id;
+  state.pattern = state.patterns.some((p) => p.id === saved) ? saved : state.patterns[0].id; // 自分の日程があるときは、それが最初の選択になる
   const sel = $("#pattern");
   sel.innerHTML = state.patterns.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("");
   sel.value = state.pattern;
