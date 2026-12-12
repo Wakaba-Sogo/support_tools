@@ -375,11 +375,15 @@ const api = (path) => fetch(CONFIG.WORKER + path).then((r) => {
 
 // 時刻表は、まとめて取得して端末内に保存する(見つかったものは30分、見つからなかったものは3分)
 const diaCache = new Map(); // 列車番号 -> { stops, at }
-// 運用表の「0007A」のように末尾にAが付く番号は、同じ日に同じ列車番号を2回使うときの区別。時刻表は元の番号(0007)で取得する。
-const baseId = (id) => id.replace(/A$/, "");
+// 運用表の「0007A」のように末尾にA・B…が付く番号は、同じ日に同じ列車番号を繰り返し使うときの区別(京王の列車番号の決まり: 下2桁が99の次は00に戻り、末尾にA、その次はB)。時刻表は元の番号(0007)で取得する。
+// 末尾のR(臨時列車)は、別の意味なので除く。
+const baseId = (id) => id.replace(/[A-QS-Z]$/, "");
+// 臨時列車(番号の末尾がR)のうち、若葉台に停まる各駅停車・快速・区間急行(相模原線系統)の番号。時刻表(ダイヤ)がないので、時刻は出さない。
+const RINJI_RE = /^(27|28|47|48|49|57|67|69)\d*R$/;
+const isRinji = (tr) => RINJI_RE.test(String(tr).trim());
 async function getDias(ids) {
   const now = Date.now();
-  const unique = [...new Set(ids)];
+  const unique = [...new Set(ids)].filter((id) => !isRinji(id)); // 臨時列車は、時刻表がないので取りに行かない
   const need = unique.filter((id) => {
     const c = diaCache.get(id);
     return !c || now - c.at > (c.stops ? 30 * 60e3 : 3 * 60e3);
@@ -499,7 +503,7 @@ async function predictFromUnyouAndDia(running, dias) {
   for (let hop = 0; hop < 4 && frontier.length; hop++) {
     const cands = [];
     for (const f of frontier) {
-      const keys = new Set([f.tr, baseId(f.tr), baseId(f.tr) + "A"]);
+      const keys = new Set([f.tr, baseId(f.tr), baseId(f.tr) + "A", baseId(f.tr) + "B"]);
       for (const k of keys) {
         for (const nx of next.get(k) || []) {
           if (!live.has(baseId(nx))) cands.push({ from: f, s: nx });
@@ -725,6 +729,22 @@ async function refresh() {
         return { ...t, ki: t.predicted ? deriveKi(stops) : t.ki, sched, delay, eta: sched + delay * 60, sts, ti };
       }).filter((t) => t && t.ki && t.eta - now > -90 && t.eta - now < 100 * 60)
         .sort((a, b) => a.eta - b.eta);
+      // 臨時列車(末尾R)は時刻がないので、走行位置から、前後の列車との順序だけを推定して差し込む
+      const withTogo = state.trains.map((t) => ({ ...t, togo: t.predicted ? null : togoOf(t) }));
+      const rinji = live.filter((t) => isRinji(t.tr)).map((t) => {
+        const u = { ...t, ki: t.ki || (/[13579]R$/.test(t.tr.trim()) ? "1" : "0") }; // 方向がないときは、番号の下1桁(下りは奇数・上りは偶数)で決める
+        return { ...u, rinji: true, eta: null, delay: 0, sts: [], ti: -1, togo: togoOf(u) };
+      })
+        .filter((t) => t.togo !== null && t.togo >= 0).sort((a, b) => a.togo - b.togo);
+      for (const r of rinji) {
+        let at = withTogo.length;
+        for (let i = 0; i < withTogo.length; i++) {
+          const n = withTogo[i];
+          if (n.ki === r.ki && !n.rinji && (n.togo === null || n.togo > r.togo)) { at = i; break; }
+        }
+        withTogo.splice(at, 0, r);
+      }
+      state.trains = withTogo;
     } else {
       state.trains = [];
       state.journeys = from ? findJourneys(candidates, dias, T, state.dest) : findJourneys(candidates, dias, state.origin, T);
@@ -795,8 +815,9 @@ function render() {
 function arrivalBoards(judge, limit) {
   return DIRS.map((d) => {
     const rows = state.trains.filter((t) => t.ki === d.ki).slice(0, 5);
+    const firstNormal = rows.findIndex((t) => !t.rinji);
     const list = rows.length
-      ? `<ul>${rows.map((t, i) => rowHtml(t, i === 0, judge, limit)).join("")}</ul>`
+      ? `<ul>${rows.map((t, i) => rowHtml(t, i === firstNormal, judge, limit)).join("")}</ul>`
       : `<p class="empty">いま、${esc(CONFIG.STATION.name)}駅に向かっている列車は見つかりません。</p>`;
     return `<section class="board"><header><h2>${esc(d.title)}</h2><div class="sub">${esc(d.sub)}</div></header>${list}</section>`;
   }).join("");
@@ -890,9 +911,9 @@ const DIRS_FROM = [
 function departureBoards(reach) {
   return DIRS_FROM.map((d) => {
     // 間に合わない電車も、発車するまでは消さずに残す(すでに駅へ向かっている人も使えるように)
-    const rows = state.trains.filter((t) => t.ki === d.ki && t.eta >= nowSec()).slice(0, 5);
+    const rows = state.trains.filter((t) => t.ki === d.ki && (t.rinji || t.eta >= nowSec())).slice(0, 5);
     const list = rows.length
-      ? `<ul>${rows.map((t) => rowHtml(t, t === rows.find((x) => x.eta >= reach), keioState() !== "suspended", reach)).join("")}</ul>`
+      ? `<ul>${rows.map((t) => rowHtml(t, t === rows.find((x) => !x.rinji && x.eta >= reach), keioState() !== "suspended", reach)).join("")}</ul>`
       : `<p class="empty">いま、${esc(CONFIG.STATION.name)}駅を発車する予定の列車は見つかりません。</p>`;
     return `<section class="board"><header><h2>${esc(d.title)}</h2><div class="sub">${esc(d.sub)}</div></header>${list}</section>`;
   }).join("");
@@ -938,16 +959,45 @@ function linerRule(t, list) {
   const sy = (state.cfg && (state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy])) || {};
   const label = `${sy.name || ""}${sy.iconname || ""}`;
   if (String(t.sy_tr || t.sy) !== "9" && !/ライナー|Mt/i.test(label)) return null;
-  if (/Mt|高尾/i.test(label) && !/ライナー/.test(label)) return { hide: true };
+  if ((/Mt|高尾/i.test(label) && !/ライナー/.test(label)) || /^75\d\d/.test(String(t.tr).trim())) return { hide: true }; // Mt.TAKAO号(列車番号75xx)
   if (!list || list.length < 2) return { hide: true };
   const nm = list.map((x) => normName(stationName(x.st)));
   if (lineOrder(list[0].st) >= lineOrder(list[list.length - 1].st)) return { hide: true }; // 上りは出さない
-  if (nm.includes("橋本")) return { free: "京王永山" };
+  if (nm.includes("橋本") || nm.includes("京王多摩センター")) return { free: "京王永山" };
   if (nm.includes("京王八王子") || nm.includes("高尾山口")) return { free: "府中" };
   return { hide: true };
 }
 
 // 走っている列車の現在位置から、その駅をもう発車したかを調べる。位置が分からないときは false(時刻での判定に任せる)
+function nameStMap() {
+  if (!state.nameSt) { // 駅名 -> 駅番号(京王線系統の駅)
+    state.nameSt = new Map();
+    for (const q of state.cfg.pos_list) {
+      const m = q.kind === "駅" && /^E0(\d\d)$/.exec(q.ID || "");
+      if (m && !state.nameSt.has(normName(q.name))) state.nameSt.set(normName(q.name), String(parseInt(m[1], 10)));
+    }
+  }
+  return state.nameSt;
+}
+// 列車の現在位置を、駅の並び(lineOrder)の数字にする。駅間は、前後の駅の真ん中。分からなければ null
+function posOrder(t) {
+  if (!t.posId) return null;
+  const e = /^E0*(\d+)$/.exec(t.posId);
+  if (e) return lineOrder(e[1]);
+  const name = state.cfg.pos[t.posId] || "";
+  const parts = name.split(/[～〜~]/).map((x) => normName(x.trim()));
+  if (parts.length !== 2) return null;
+  const a = nameStMap().get(parts[0]), b = nameStMap().get(parts[1]);
+  return a && b ? (lineOrder(a) + lineOrder(b)) / 2 : null;
+}
+// 若葉台まであと何駅ぶんか(下りなら若葉台のほうが大きい)。マイナスなら、もう若葉台を過ぎている。
+function togoOf(t) {
+  const o = posOrder(t);
+  if (o === null) return null;
+  const w = lineOrder(CONFIG.STATION.st);
+  return t.ki === "1" ? w - o : o - w;
+}
+
 function passedStation(t, stops, st) {
   if (!t || t.predicted || !t.posId || !stops) return false;
   const at = (id) => stops.findIndex((x) => x.st === id);
@@ -1526,7 +1576,21 @@ function posText(t) {
   return `${name}${/間$/.test(name) ? "" : "駅間"}を走行中`;
 }
 
+// 臨時列車(末尾R): 若葉台に停車する想定。時刻とカウントダウンは出さず、走行位置から推定した順序だけを示す。
+function rinjiRow(t) {
+  const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
+  const destName = t.destName || state.cfg.ik[t.ik_tr] || state.cfg.ik[t.ik] || "";
+  return `<li class="row rinji">
+    <span class="chip ${esc(typeCls(t, sy))}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>
+    <span><span class="dest">${esc(destLabel(destName))}</span><span class="badge">臨時列車</span></span>
+    <span class="eta etaoff">時刻未定</span>
+    <span class="meta">${esc(CONFIG.STATION.name)}に停車する想定です。ダイヤ乱れ時の列車のため、時刻は出していません。前後の列車との順序は、走行位置からの推定です。</span>
+    <span class="meta posbig">現在位置: ${esc(posText(t))}</span>
+  </li>`;
+}
+
 function rowHtml(t, first, judge, limit) {
+  if (t.rinji) return rinjiRow(t);
   const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
   const destName = t.destName || state.cfg.ik[t.ik_tr] || state.cfg.ik[t.ik] || "";
   const dest = destLabel(destName);
