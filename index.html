@@ -75,6 +75,10 @@ ul{list-style:none; margin:0; padding:0}
 .late .badge{background:var(--ng-bg); color:var(--ng)}
 .late .eta{color:var(--ng)}
 .delay{color:var(--ng); font-weight:700}
+.etaoff{font-size:13px; color:var(--ng)}
+.first .etaoff{font-size:15px; line-height:1.3}
+.posbig{font-size:15px; font-weight:700; color:var(--ink)}
+.warnnote{margin:0 0 10px; padding:8px 12px; border:1px solid var(--ng); border-radius:8px; font-size:14px}
 .swaptag{color:var(--warn); font-weight:700}
 .tight .badge{background:var(--warn-bg); color:var(--warn)}
 .miss{opacity:.7}
@@ -748,7 +752,7 @@ function render() {
   // 登校: 若葉台駅に着いていたい時刻。下校: 校門を出て歩いて若葉台駅に着く時刻(これ以降に発車する電車に乗れる)
   const reach = Math.max(nowSec(), state.gateAt || 0) + (CONFIG.WALK_MIN + wx.min) * 60;
   const limit = from ? reach : deadline - (CONFIG.WALK_MIN + CONFIG.BUFFER_MIN + wx.min) * 60;
-  const judge = from || (!noSchool && nowSec() <= deadline); // 登校時刻を過ぎたら判定しない
+  const judge = (from || (!noSchool && nowSec() <= deadline)) && keioState() !== "suspended"; // 登校時刻を過ぎたら判定しない
   const banner = state.special ? `<div class="sub"><b>特別日程: ${esc(state.special.name)}</b>(今日は通常と登校時刻が違います)</div>${state.special.note ? `<div class="sub note-text">${esc(state.special.note)}</div>` : ""}` : "";
 
   $("#goal").innerHTML = from
@@ -779,7 +783,7 @@ function render() {
   $("#homeWalkField").hidden = from || listMode;
   $("#notifyField").hidden = listMode || (!from && !state.homeWalk); // 家・校門を出る目安を出せるときだけ
   $("#boards").innerHTML = !state.cfg ? ""
-    : listMode ? (from ? departureBoards(limit) : arrivalBoards(judge, limit)) : journeyBoard(judge, limit);
+    : etaNoticeHtml() + (listMode ? (from ? departureBoards(limit) : arrivalBoards(judge, limit)) : journeyBoard(judge, limit));
 
   if (state.fetchedAt) {
     const f = state.fetchedAt;
@@ -888,7 +892,7 @@ function departureBoards(reach) {
     // 間に合わない電車も、発車するまでは消さずに残す(すでに駅へ向かっている人も使えるように)
     const rows = state.trains.filter((t) => t.ki === d.ki && t.eta >= nowSec()).slice(0, 5);
     const list = rows.length
-      ? `<ul>${rows.map((t) => rowHtml(t, t === rows.find((x) => x.eta >= reach), true, reach)).join("")}</ul>`
+      ? `<ul>${rows.map((t) => rowHtml(t, t === rows.find((x) => x.eta >= reach), keioState() !== "suspended", reach)).join("")}</ul>`
       : `<p class="empty">いま、${esc(CONFIG.STATION.name)}駅を発車する予定の列車は見つかりません。</p>`;
     return `<section class="board"><header><h2>${esc(d.title)}</h2><div class="sub">${esc(d.sub)}</div></header>${list}</section>`;
   }).join("");
@@ -1107,13 +1111,13 @@ function journeyBoard(judge, limit) {
   const ends = from ? { o: CONFIG.STATION.st, d: state.dest } : { o: state.origin, d: CONFIG.STATION.st };
   const name = stationName(ends.o);
   const head = `<header><h2>${esc(name)}駅から${esc(stationName(ends.d))}駅へ</h2>
-    <div class="sub">右の数字は、${esc(name)}駅を発車するまでの時間です</div></header>`;
+    <div class="sub">${keioState() === "suspended" ? "運転見合わせの情報があるため、カウントダウンは出していません" : `右の数字は、${esc(name)}駅を発車するまでの時間です${keioState() === "delayed" ? "(遅れにより変わることがあります)" : ""}`}</div></header>`;
   if (state.journeys === null) return `<section class="board">${head}<p class="empty">探しています…</p></section>`;
   const now = nowSec();
   let list = state.journeys.filter((j) => j.dep - now < 75 * 60).sort((a, b) => a.dep - b.dep);
   // 下校は、駅に着く時刻(limit)に3分足りないくらいの電車までを残し、乗れるもの(dep が limit 以降)を okList にする
   if (from) list = list.filter((j) => j.dep >= nowSec()); // 間に合わない電車も、発車するまでは残す
-  const okList = from ? list.filter((j) => j.dep >= limit) : judge ? list.filter((j) => j.arr <= limit) : [];
+  const okList = keioState() === "suspended" ? [] : from ? list.filter((j) => j.dep >= limit) : judge ? list.filter((j) => j.arr <= limit) : [];
   const lastOk = !from && okList.length ? okList[okList.length - 1] : null;
   // 「最終」は、そのあとに出る遅刻の列車が見つかっているときだけ示す(まだ見えていない列車があるため)
   const showLast = lastOk && list.some((j) => j.dep > lastOk.dep && j.arr > limit);
@@ -1155,9 +1159,9 @@ function journeyRow(j, first, judge, limit, isLast) {
   return `<li class="row ${cls} ${first ? "first" : ""}">
     <span class="chips">${trs.map(chip).join("")}</span>
     <span><span class="dest">${esc(title)}</span>${badge}</span>
-    <span class="eta" data-eta="${j.dep}"></span>
+    ${keioState() === "suspended" ? `<span class="eta etaoff">運転見合わせの情報あり</span>` : `<span class="eta" data-eta="${j.dep}"></span>`}
     <span class="meta">${esc(meta)} ${trs.some((t) => t.predicted) ? "<span class=\"delay\" style=\"color:var(--sub)\">折り返し予定</span> " : ""}${trs.some((t) => t.swap) ? `<span class="swaptag">${from ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${delay > 0 ? `<span class="delay">約${delay}分遅れ</span>` : ""}</span>
-    <span class="meta pos">${trs.map((t, k) => { const w = posText(t); return w ? `${trs.length > 1 ? `${k + 1}本目: ` : ""}${esc(w)}` : ""; }).filter(Boolean).join(" / ")}</span>
+    <span class="meta pos ${keioState() === "suspended" ? "posbig" : ""}">${keioState() === "suspended" ? "現在位置: " : ""}${trs.map((t, k) => { const w = posText(t); return w ? `${trs.length > 1 ? `${k + 1}本目: ` : ""}${esc(w)}` : ""; }).filter(Boolean).join(" / ")}</span>
     <span class="meta">${j.legs.map((l, k) => crowdHtml(l, j.legs.length > 1 ? `${k + 1}本目 ` : "")).join("")}</span>
   </li>`;
 }
@@ -1497,6 +1501,16 @@ function buildOriginSelect() {
 }
 
 // 列車の現在位置の文。停車中なら「○○駅に停車中」、走行中なら「○○駅間を走行中」(駅と駅の間にいるとき)
+// 京王線の運行情報から、画面の出し方を決める。"suspended"=運転見合わせ・一部運転見合わせ(カウントダウンを出さない) / "delayed"=遅れ(カウントダウンは出すが、変わることがある)
+function keioState() {
+  const k = state.unkou && state.unkou.keio;
+  return k === "jyokyo_2" || k === "jyokyo_3" ? "suspended" : k === "jyokyo_4" ? "delayed" : "";
+}
+function etaNoticeHtml() {
+  const k = keioState();
+  return k === "suspended" ? `<p class="warnnote" role="alert"><b>運転見合わせの情報が出ています。</b>カウントダウンと「間に合う」の判定は、出していません。かわりに、列車の現在位置を表示します。再開の見込みは、京王電鉄の公式の運行情報で確認してください。</p>`
+    : k === "delayed" ? `<p class="warnnote" role="alert"><b>遅れの情報が出ています。</b>カウントダウンは、今後の遅れや運転の状況によって、変わることがあります。</p>` : "";
+}
 function posText(t) {
   if (t.predicted) return "折り返し予定(まだ位置情報に出ていません)";
   const name = state.cfg.pos[t.posId];
@@ -1516,15 +1530,16 @@ function rowHtml(t, first, judge, limit) {
   const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
   const destName = t.destName || state.cfg.ik[t.ik_tr] || state.cfg.ik[t.ik] || "";
   const dest = destLabel(destName);
-  const where = posText(t);
+  const where = posText(t), susp = keioState() === "suspended";
   let cls = "", badge = "";
   if (judge) ({ cls, badge } = judgeFor(t.eta, limit, 1));
   const delay = t.delay > 0 ? `<span class="delay">約${t.delay}分遅れ</span> ` : "";
   return `<li class="row ${cls} ${first ? "first" : ""}">
     <span class="chip ${esc(typeCls(t, sy))}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>
     <span><span class="dest">${esc(dest)}</span>${badge}</span>
-    <span class="eta" data-eta="${t.eta}"></span>
-    <span class="meta">${esc(CONFIG.STATION.name)}${state.mode === "from" ? "発" : "着"} ${fmtHM(t.eta)} ${delay}${t.swap ? `<span class="swaptag">${state.mode === "from" ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${esc(where)}</span>
+    ${susp ? `<span class="eta etaoff">運転見合わせの情報あり</span>` : `<span class="eta" data-eta="${t.eta}"></span>`}
+    <span class="meta">${esc(CONFIG.STATION.name)}${state.mode === "from" ? "発" : "着"}予定 ${fmtHM(t.eta)} ${delay}${t.swap ? `<span class="swaptag">${state.mode === "from" ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${susp ? "" : esc(where)}</span>
+    ${susp && where ? `<span class="meta posbig">現在位置: ${esc(where)}</span>` : ""}
     ${(state.mode === "from" ? t.ti < t.sts.length - 1 : t.ti > 0) ? `<span class="meta">${crowdHtml(arrivalLeg(t), "")}</span>` : ""}
   </li>`;
 }
