@@ -112,6 +112,7 @@ dialog h2{margin-bottom:8px}
 .howto summary{cursor:pointer; font-weight:700; color:var(--blue)}
 .howto ol{margin:8px 0; padding-left:1.4em}
 .howto li{margin:4px 0}
+.chk{display:block; padding:6px 0}
 .q{margin:0 0 12px; padding:8px 10px; border:1px solid var(--line); border-radius:8px}
 .q legend{padding:0 6px; font-weight:700; font-size:14px}
 .q label{display:block; padding:5px 0}
@@ -136,6 +137,7 @@ footer a{color:var(--sub)}
   <h1><img class="logo" src="logo-64.png" alt="" width="32" height="32"><span>若葉総合高校 通学ナビ<small class="unofficial">非公式</small></span></h1>
   <p class="toplink"><a id="delayLink" target="_blank" rel="noopener noreferrer">遅延証明書はこちら(京王電鉄)</a>
     <button type="button" id="myPosts">混雑の投稿を管理</button>
+    <button type="button" id="myDaysBtn">自分の日程を追加</button>
     <button type="button" id="surveyBtn">アンケートに答える</button></p>
 
   <div class="modebar" role="group" aria-label="登校・下校">
@@ -194,6 +196,21 @@ footer a{color:var(--sub)}
   <button type="button" class="closebtn" id="schedSave">保存</button>
   <p class="sub" id="schedMsg" role="status"></p>
   <button type="button" class="closebtn" id="schedClose">閉じる</button>
+</dialog>
+
+<dialog id="myDaysDlg" aria-labelledby="myDaysTitle">
+  <h2 id="myDaysTitle">自分の日程を追加</h2>
+  <p class="sub">登校時刻の選択肢に、自分だけの日程を足せます(例: 補習・部活の朝練・追試)。<b>この端末だけに保存され、ほかの人には表示されません</b>。ブラウザのデータを消すと消えます。今ある選択肢は消えません。終わった日程は、7日後に自動で消えます。</p>
+  <ul id="myDaysList"></ul>
+  <div class="field"><label for="mdStart">開始日</label><input type="date" id="mdStart"></div>
+  <div class="field"><label for="mdEnd">終了日(1日だけなら空のまま)</label><input type="date" id="mdEnd"></div>
+  <div class="field wds" id="mdWds"><label>対象の曜日(範囲のうち、チェックした曜日だけ)</label><label><input type="checkbox" value="0">日</label><label><input type="checkbox" value="1" checked>月</label><label><input type="checkbox" value="2" checked>火</label><label><input type="checkbox" value="3" checked>水</label><label><input type="checkbox" value="4" checked>木</label><label><input type="checkbox" value="5" checked>金</label><label><input type="checkbox" value="6">土</label></div>
+  <div class="field"><label for="mdLabel">名前(例: 補習)</label><input type="text" id="mdLabel" maxlength="20"></div>
+  <div class="field"><label for="mdTime">登校時刻</label><input type="time" id="mdTime"></div>
+  <label class="chk"><input type="checkbox" id="mdNone">登校しない日(時刻は入れない)</label>
+  <button type="button" class="closebtn" id="mdAdd">追加</button>
+  <p class="sub" id="mdMsg" role="status"></p>
+  <button type="button" class="closebtn" id="mdClose">閉じる</button>
 </dialog>
 
 <dialog id="surveyDlg" aria-labelledby="surveyTitle">
@@ -433,6 +450,8 @@ async function loadUnyou() {
     const h = await fetch(CONFIG.HOLIDAYS_URL).then((r) => r.json());
     state.holidays = new Set(Object.keys(h));
   } catch { state.holidays = new Set(); }
+  applyPatterns(); // 祝日が分かったので、今日が休みかどうかを反映する
+  if (state.cfg) render();
 }
 // 今日が平日ダイヤか土休日ダイヤか(0〜3時は前日として扱う)。?day=holiday などで切り替えて試せる。
 function dayType() {
@@ -793,7 +812,7 @@ function judgeOf(arr, limit, legs) {
 function judgeFor(sec, limit, legs) {
   if (state.mode !== "from") return judgeOf(sec, limit, legs);
   const margin = Math.round((sec - limit) / 60);
-  if (margin < 0) return { cls: "miss", badge: `<span class="badge">間に合いません</span>` };
+  if (margin < 0) return { cls: "miss", badge: `<span class="badge">いまから歩くと間に合いません</span>` };
   return margin < 2
     ? { cls: "tight", badge: `<span class="badge">ぎりぎり(あと${margin}分余裕)</span>` }
     : { cls: "ok", badge: `<span class="badge">乗れます(あと${margin}分余裕)</span>` };
@@ -865,10 +884,10 @@ const DIRS_FROM = [
 ];
 function departureBoards(reach) {
   return DIRS_FROM.map((d) => {
-    // 駅に着く時刻(reach)に3分足りないくらいの電車までは、「間に合いません」として残す
-    const rows = state.trains.filter((t) => t.ki === d.ki && t.eta >= reach - 180).slice(0, 5);
+    // 間に合わない電車も、発車するまでは消さずに残す(すでに駅へ向かっている人も使えるように)
+    const rows = state.trains.filter((t) => t.ki === d.ki && t.eta >= nowSec()).slice(0, 5);
     const list = rows.length
-      ? `<ul>${rows.map((t, i) => rowHtml(t, i === 0, true, reach)).join("")}</ul>`
+      ? `<ul>${rows.map((t) => rowHtml(t, t === rows.find((x) => x.eta >= reach), true, reach)).join("")}</ul>`
       : `<p class="empty">いま、${esc(CONFIG.STATION.name)}駅を発車する予定の列車は見つかりません。</p>`;
     return `<section class="board"><header><h2>${esc(d.title)}</h2><div class="sub">${esc(d.sub)}</div></header>${list}</section>`;
   }).join("");
@@ -1067,18 +1086,18 @@ function journeyBoard(judge, limit) {
   const now = nowSec();
   let list = state.journeys.filter((j) => j.dep - now < 75 * 60).sort((a, b) => a.dep - b.dep);
   // 下校は、駅に着く時刻(limit)に3分足りないくらいの電車までを残し、乗れるもの(dep が limit 以降)を okList にする
-  if (from) list = list.filter((j) => j.dep >= limit - 180);
+  if (from) list = list.filter((j) => j.dep >= nowSec()); // 間に合わない電車も、発車するまでは残す
   const okList = from ? list.filter((j) => j.dep >= limit) : judge ? list.filter((j) => j.arr <= limit) : [];
   const lastOk = !from && okList.length ? okList[okList.length - 1] : null;
   // 「最終」は、そのあとに出る遅刻の列車が見つかっているときだけ示す(まだ見えていない列車があるため)
   const showLast = lastOk && list.some((j) => j.dep > lastOk.dep && j.arr > limit);
   const leave = from ? leaveCardSchool(okList) : leaveCard(okList, showLast, lastOk);
-  list = list.slice(0, Math.min(10, Math.max(6, lastOk ? list.indexOf(lastOk) + 3 : 6)));
+  list = list.slice(0, from ? (okList[0] ? list.indexOf(okList[0]) + 5 : 6) : Math.min(10, Math.max(6, lastOk ? list.indexOf(lastOk) + 3 : 6))); // 下校: 間に合わない電車のあとに、乗れる電車を5本ほど出す
   const body = list.length
-    ? `<ul>${list.map((j, i) => journeyRow(j, i === 0, judge, limit, showLast && j === lastOk)).join("")}</ul>`
+    ? `<ul>${list.map((j, i) => journeyRow(j, from ? j === okList[0] : i === 0, judge, limit, showLast && j === lastOk)).join("")}</ul>`
     : `<p class="empty">いま探せる範囲に、${esc(stationName(ends.d))}駅に行ける列車は見つかりません。</p>`;
   const note = `<p class="note">いま走っている列車と、運用表から分かる折り返し予定の列車(「折り返し予定」と表示)から探しています。折り返し予定の列車は、運用表が実際と違う場合があります。
-    乗り換えは${esc(hubList().map((h) => h.name).join("・"))}の各駅で、最大2回まで乗り換えられます(調布で逆方向に乗り換えるときだけ3分以上を見込み、それ以外は対面乗り換えを想定。調布以外で逆方向へ戻る乗り換えはしません)。JRなど京王線以外からの乗り換えには対応していません。${from ? `校門から駅まで徒歩${CONFIG.WALK_MIN}分を見込み、乗れない電車はほとんど表示していません。` : ""}</p>`;
+    乗り換えは${esc(hubList().map((h) => h.name).join("・"))}の各駅で、最大2回まで乗り換えられます(調布で逆方向に乗り換えるときだけ3分以上を見込み、それ以外は対面乗り換えを想定。調布以外で逆方向へ戻る乗り換えはしません)。JRなど京王線以外からの乗り換えには対応していません。${from ? `校門から駅まで徒歩${CONFIG.WALK_MIN}分を見込み、「間に合いません」は、いま校門を出て歩いた場合の判定です。すでに駅へ向かっている人は、発車時刻を見てください。` : ""}</p>`;
   return `${leave}<section class="board">${head}${body}${note}</section>`;
 }
 
@@ -1112,6 +1131,7 @@ function journeyRow(j, first, judge, limit, isLast) {
     <span><span class="dest">${esc(title)}</span>${badge}</span>
     <span class="eta" data-eta="${j.dep}"></span>
     <span class="meta">${esc(meta)} ${trs.some((t) => t.predicted) ? "<span class=\"delay\" style=\"color:var(--sub)\">折り返し予定</span> " : ""}${trs.some((t) => t.swap) ? `<span class="swaptag">${from ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${delay > 0 ? `<span class="delay">約${delay}分遅れ</span>` : ""}</span>
+    <span class="meta pos">${trs.map((t, k) => { const w = posText(t); return w ? `${trs.length > 1 ? `${k + 1}本目: ` : ""}${esc(w)}` : ""; }).filter(Boolean).join(" / ")}</span>
     <span class="meta">${j.legs.map((l, k) => crowdHtml(l, j.legs.length > 1 ? `${k + 1}本目 ` : "")).join("")}</span>
   </li>`;
 }
@@ -1450,11 +1470,19 @@ function buildOriginSelect() {
   if (dsel.value !== state.dest) { state.dest = CONFIG.STATION.st; dsel.value = state.dest; }
 }
 
+// 列車の現在位置の文。停車中なら「○○駅に停車中」、走行中なら「○○駅間を走行中」(駅と駅の間にいるとき)
+function posText(t) {
+  if (t.predicted) return "折り返し予定(まだ位置情報に出ていません)";
+  const name = state.cfg.pos[t.posId];
+  if (!name) return "";
+  return t.atStation ? `${name}駅に停車中` : `${name}${/間$/.test(name) ? "" : "駅間"}を走行中`;
+}
+
 function rowHtml(t, first, judge, limit) {
   const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
   const destName = t.destName || state.cfg.ik[t.ik_tr] || state.cfg.ik[t.ik] || "";
   const dest = destLabel(destName);
-  const where = t.predicted ? "折り返し予定(まだ位置情報に出ていません)" : state.cfg.pos[t.posId] ? (t.atStation ? `${state.cfg.pos[t.posId]}駅に停車中` : `${state.cfg.pos[t.posId]}を走行中`) : "";
+  const where = posText(t);
   let cls = "", badge = "";
   if (judge) ({ cls, badge } = judgeFor(t.eta, limit, 1));
   const delay = t.delay > 0 ? `<span class="delay">約${t.delay}分遅れ</span> ` : "";
@@ -1514,9 +1542,66 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) resu
 
 /* ===== 登校時刻の選択肢と特別日程 ===== */
 // 特別日程の日は、管理者が登録した選択肢に置き換わる。通常の選択を上書きしないよう、保存先は別にする。
+/* ===== 自分の日程(この端末だけに保存。共有しない) ===== */
+const MYDAYS_KEY = "mydays";
+function loadMyDays() {
+  try {
+    const a = JSON.parse(store.get(MYDAYS_KEY, "[]"));
+    return Array.isArray(a) ? a.filter((x) => x && /^\d{4}-\d{2}-\d{2}$/.test(x.start) && /^\d{4}-\d{2}-\d{2}$/.test(x.end) && typeof x.label === "string" && (x.deadline === "" || /^\d{1,2}:\d{2}$/.test(x.deadline))) : [];
+  } catch { return []; }
+}
+function saveMyDays(a) { store.set(MYDAYS_KEY, JSON.stringify(a)); }
+const ymdAdd = (ymd, n) => new Date(Date.parse(ymd + "T00:00:00Z") + n * 86400e3).toISOString().slice(0, 10);
+// 終わってから7日たった日程は、自動で消す
+function pruneMyDays() {
+  const all = loadMyDays(), limit = ymdAdd(jstDate(), -7), keep = all.filter((x) => x.end >= limit);
+  if (keep.length !== all.length) saveMyDays(keep);
+}
+function myDaysFor(ymd) {
+  const wd = new Date(Date.parse(ymd + "T00:00:00Z")).getUTCDay();
+  return loadMyDays().filter((x) => x.start <= ymd && ymd <= x.end && x.wds.includes(wd))
+    .map((x) => ({ id: `m${x.id}`, label: `★${x.label}(${x.deadline ? x.deadline + "まで" : "登校なし"})`, deadline: x.deadline }));
+}
+function renderMyDays() {
+  const list = loadMyDays().sort((a, b) => a.start.localeCompare(b.start));
+  const wdn = ["日", "月", "火", "水", "木", "金", "土"];
+  $("#myDaysList").innerHTML = list.length ? list.map((x) => `<li class="mypost"><span>${esc(x.start)}${x.end !== x.start ? ` 〜 ${esc(x.end)}` : ""}(${x.wds.map((d) => wdn[d]).join("")})<br><span class="sub">${esc(x.label)} ${x.deadline ? esc(x.deadline) + "まで" : "登校なし"}</span></span>
+    <button type="button" data-mdel="${esc(x.id)}">削除</button></li>`).join("") : `<li class="sub">まだ登録していません。</li>`;
+}
+$("#myDaysBtn").addEventListener("click", () => { $("#mdMsg").textContent = ""; renderMyDays(); $("#myDaysDlg").showModal(); });
+$("#mdClose").addEventListener("click", () => $("#myDaysDlg").close());
+$("#myDaysList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-mdel]");
+  if (!b) return;
+  saveMyDays(loadMyDays().filter((x) => x.id !== b.dataset.mdel));
+  renderMyDays(); applyPatterns(); render();
+});
+$("#mdAdd").addEventListener("click", () => {
+  const msg = $("#mdMsg"), start = $("#mdStart").value, end = $("#mdEnd").value || start;
+  const label = $("#mdLabel").value.trim().slice(0, 20), none = $("#mdNone").checked, time = $("#mdTime").value;
+  const wds = [...document.querySelectorAll("#mdWds input:checked")].map((e) => Number(e.value));
+  const validDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v + "T00:00:00Z")) && new Date(Date.parse(v + "T00:00:00Z")).toISOString().slice(0, 10) === v;
+  if (!validDate(start) || !validDate(end)) { msg.textContent = "日付を入れてください。"; return; }
+  if (end < start) { msg.textContent = "終了日は、開始日より後にしてください。"; return; }
+  if ((Date.parse(end + "T00:00:00Z") - Date.parse(start + "T00:00:00Z")) / 86400e3 > 366) { msg.textContent = "期間は1年以内にしてください。"; return; }
+  if (!label) { msg.textContent = "名前を入れてください。"; return; }
+  if (!none && !time) { msg.textContent = "登校時刻を入れるか、「登校しない日」にチェックしてください。"; return; }
+  if (!wds.length) { msg.textContent = "曜日を1つ以上選んでください。"; return; }
+  const all = loadMyDays();
+  if (all.length >= 30) { msg.textContent = "登録できるのは30件までです。不要なものを削除してください。"; return; }
+  all.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), start, end, wds, label, deadline: none ? "" : time });
+  saveMyDays(all);
+  msg.textContent = "追加しました。";
+  $("#mdLabel").value = ""; $("#mdTime").value = ""; $("#mdNone").checked = false;
+  renderMyDays(); applyPatterns(); render();
+});
 function applyPatterns() {
   const sp = state.special;
-  state.patterns = sp ? sp.patterns.map((p, i) => ({ id: `s${i}`, label: p.deadline ? `${p.label}(${p.deadline}まで)` : `${p.label}(登校なし)`, deadline: p.deadline })) : CONFIG.PATTERNS;
+  // 特別日程がない土日祝日は、登校のない日として扱う(土曜登校などは、特別日程として登録する)
+  const off = !sp && dayType() === "holiday";
+  state.patterns = off ? [{ id: "off", label: "土日祝日(登校なし)", deadline: "" }] : sp ? sp.patterns.map((p, i) => ({ id: `s${i}`, label: p.deadline ? `${p.label}(${p.deadline}まで)` : `${p.label}(登校なし)`, deadline: p.deadline })) : CONFIG.PATTERNS;
+  // 自分で追加した日程(この端末だけ)を、今ある選択肢のあとに足す
+  state.patterns = [...state.patterns, ...myDaysFor(jstDate())];
   const saved = store.get(sp ? "pattern_special" : "pattern", "");
   state.pattern = state.patterns.some((p) => p.id === saved) ? saved : state.patterns[0].id;
   const sel = $("#pattern");
@@ -1601,6 +1686,7 @@ $("#installBtn").addEventListener("click", async () => {
 });
 if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
 
+pruneMyDays();
 applyPatterns();
 render();
 loop();
