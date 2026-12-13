@@ -1234,7 +1234,7 @@ function journeyRow(j, first, judge, limit, isLast) {
     if (isLast) badge += `<span class="badge last">間に合う最終</span>`;
   }
   return `<li class="row ${cls} ${first ? "first" : ""}">
-    <span class="chips">${trs.map((t, k) => chipHtml(t, legNotes[k].split)).join("")}</span>
+    <span class="chips">${trs.map((t, k) => chipHtml(t, legNotes[k].split, legNotes[k].over)).join("")}</span>
     <span><span class="dest">${esc(title)}</span>${badge}</span>
     ${keioState() === "suspended" ? `<span class="eta etaoff">運転見合わせの情報あり</span>` : `<span class="eta" data-eta="${j.dep}"></span>`}
     <span class="meta">${metaHtml} ${trs.some((t) => t.predicted) ? "<span class=\"delay\" style=\"color:var(--sub)\">折り返し予定</span> " : ""}${trs.some((t) => t.swap) ? `<span class="swaptag">${from ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${direct && delay > 0 ? `<span class="delay">約${delay}分遅れ</span>` : ""}</span>
@@ -1594,21 +1594,23 @@ function typeChange(t) {
 function trainNotes(t, ctx) {
   if (!t || t.predicted) return { notes: [], split: null };
   const notes = [];
-  let split = null;
+  let split = null, over = null;
   if (t.inf) {
     const tc = typeChange(t);
     const c = tc && ctx && ctx.sts ? ctx.sts.indexOf(tc.st) : -1;
     if (tc && c > ctx.i && c < ctx.j) split = tc;
+    else if (tc && c >= 0 && ctx.i >= c) over = tc.to; // 種別が変わる駅から(またはその先から)乗るときは、変更後の種別だけを出す(案内文は出さない)
     else notes.push(String(t.inf));
   }
   const sr = parseInt(t.sr, 10);
   if (sr && sr !== 10) notes.push(`${sr}両編成です。停車位置にご注意ください。`);
   if (String(t.sk) === "2") notes.push("5号車の3・4番ドア付近に、座席のないスペース(ひだまりスペース)があります。");
   if (String(t.sk) === "5") notes.push("座席の数が通常の車両より少ないため、座れる可能性が下がり、車内が混みやすくなります。");
-  return { notes, split };
+  return { notes, split, over };
 }
 // 種別のアイコン。種別変更を挟むときは、左に変更前、右に変更後を、斜めにつないだ2色で出す
-function chipHtml(t, split) {
+function chipHtml(t, split, over) {
+  if (over && state.cfg.sy[over]) t = { ...t, sy_tr: over, sy: over }; // 変更後の種別で表示
   const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
   if (!split) return `<span class="chip ${esc(typeCls(t, sy))}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>`;
   const a = state.cfg.sy[split.from] || {}, b = state.cfg.sy[split.to] || {};
@@ -1666,7 +1668,7 @@ function rowHtml(t, first, judge, limit) {
   if (judge) ({ cls, badge } = judgeFor(t.eta, limit, 1));
   const delay = t.delay > 0 ? `<span class="delay">約${t.delay}分遅れ</span> ` : "";
   return `<li class="row ${cls} ${first ? "first" : ""}">
-    ${chipHtml(t, nt.split)}
+    ${chipHtml(t, nt.split, nt.over)}
     <span><span class="dest">${esc(dest)}</span>${badge}</span>
     ${susp ? `<span class="eta etaoff">運転見合わせの情報あり</span>` : `<span class="eta" data-eta="${t.eta}"></span>`}
     <span class="meta">${esc(CONFIG.STATION.name)}${state.mode === "from" ? "発" : "着"}予定 ${fmtHM(t.eta)} ${delay}${t.swap ? `<span class="swaptag">${state.mode === "from" ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${susp ? "" : esc(where)}</span>
