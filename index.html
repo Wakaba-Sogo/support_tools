@@ -1181,6 +1181,22 @@ function journeyBoard(judge, limit) {
   return `${leave}<section class="board">${head}${body}${note}</section>`;
 }
 
+// 調布での逆方向の乗り換え(例: 新宿方面から来て、橋本方面へ乗り継ぐ)の余裕を調べる。
+// 各列車の時刻には、いまの遅れがすでに入っている。余裕が少ない、または1本目が遅れているときは、次の列車に間に合わない可能性を知らせる。
+function transferNotice(j) {
+  const out = [];
+  for (let k = 0; k < j.legs.length - 1; k++) {
+    const a = j.legs[k], b = j.legs[k + 1];
+    const need = CONFIG.REVERSE_MIN[a.toName];
+    if (need === undefined || !a.dir || !b.dir || a.dir === b.dir) continue; // 調布で、逆方向へ乗り換えるときだけ
+    const slack = Math.floor((b.dep - a.arr) / 60) - need; // 乗り換えに最低限かかる時間を引いた、ゆとり(分)
+    const late = parseInt(a.t.dl, 10) || 0;
+    const warn = slack <= 2 || (late > 0 && slack <= 4);
+    out.push(`<span class="meta ${warn ? "delay" : ""}">${esc(a.toName)}での乗り継ぎ: 余裕あと${slack}分${late > 0 ? `(1本目が約${late}分遅れ)` : ""}${warn ? "。遅れが広がると、次の列車に間に合わない可能性があります" : ""}</span>`);
+  }
+  return out.join("");
+}
+
 function journeyRow(j, first, judge, limit, isLast) {
   const chip = (t) => {
     const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
@@ -1211,7 +1227,8 @@ function journeyRow(j, first, judge, limit, isLast) {
     <span><span class="dest">${esc(title)}</span>${badge}</span>
     ${keioState() === "suspended" ? `<span class="eta etaoff">運転見合わせの情報あり</span>` : `<span class="eta" data-eta="${j.dep}"></span>`}
     <span class="meta">${esc(meta)} ${trs.some((t) => t.predicted) ? "<span class=\"delay\" style=\"color:var(--sub)\">折り返し予定</span> " : ""}${trs.some((t) => t.swap) ? `<span class="swaptag">${from ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${delay > 0 ? `<span class="delay">約${delay}分遅れ</span>` : ""}</span>
-    <span class="meta pos ${keioState() === "suspended" ? "posbig" : ""}">${keioState() === "suspended" ? "現在位置: " : ""}${trs.map((t, k) => { const w = posText(t); return w ? `${trs.length > 1 ? `${k + 1}本目: ` : ""}${esc(w)}` : ""; }).filter(Boolean).join(" / ")}</span>
+    <span class="meta pos ${keioState() === "suspended" ? "posbig" : ""}">${keioState() === "suspended" ? "現在位置: " : ""}${(() => { const w = posText(trs[0]); return w ? `${trs.length > 1 ? "1本目: " : ""}${esc(w)}` : ""; })()}</span>
+    ${transferNotice(j)}
     <span class="meta">${j.legs.map((l, k) => crowdHtml(l, j.legs.length > 1 ? `${k + 1}本目 ` : "")).join("")}</span>
   </li>`;
 }
