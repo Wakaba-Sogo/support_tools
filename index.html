@@ -1593,25 +1593,53 @@ function typeChange(t) {
 }
 // ctx: { sts, i, j } 乗る区間(sts の i 番目から j 番目まで)。i < 変更駅 < j のときだけ、種別変更を挟むとみなす
 // 折り返し予定の列車は、運行データの案内文がない。そこで、時刻表の停車・通過の並びから、種別変更を推測する。
-// 種別変更は、高幡不動と京王多摩センターで行われることがほとんどで、下りは、優等種別から各駅停車に変わる。
-// 変更駅の手前に通過駅があり、変更駅から先がすべて停車なら、そこで各駅停車に変わるとみなす(上りは、変更後の種別が分からないので、推測しない)。
-// 優等種別は、急行と特急だけ。京王高尾線(北野〜高尾山口)は、特急が各駅に停まるので、高幡不動の判定は、高幡不動〜北野の区間だけで行う。
+// 種別ごとの停車駅(京王電鉄の路線案内図 2025年2月版より)。京王新線の初台・幡ヶ谷は、京王線経由の列車は停まらず、経路で変わるので、判定には使わない。L=各駅停車 R=快速 S=区間急行 E=急行 X=特急(京王ライナー・Mt.TAKAO号は対象外)
+const STOP_TABLE = {
+  新宿: "LRSEX", 笹塚: "LRSEX", 代田橋: "L", 明大前: "LRSEX", 下高井戸: "LR", 桜上水: "LRSE", 上北沢: "L", 八幡山: "LR",
+  芦花公園: "L", 千歳烏山: "LRSEX", 仙川: "LRS", つつじヶ丘: "LRSE", 柴崎: "L", 国領: "L", 布田: "L", 調布: "LRSEX", 西調布: "LR", 飛田給: "LR",
+  武蔵野台: "LR", 多磨霊園: "LR", 東府中: "LRSE", 府中: "LRSEX", 分倍河原: "LRSEX", 中河原: "LRS", 聖蹟桜ヶ丘: "LRSEX", 百草園: "LRS", 高幡不動: "LRSEX",
+  南平: "LRS", 平山城址公園: "LRS", 長沼: "LRS", 北野: "LRSEX", 京王八王子: "LRSEX",
+  京王片倉: "LRSX", 山田: "LRSX", めじろ台: "LRSEX", 狭間: "LRSX", 高尾: "LRSEX", 高尾山口: "LRSEX", // 高尾線は、特急が各駅に停まる
+  京王多摩川: "LRS", 京王稲田堤: "LRSEX", 京王よみうりランド: "LRS", 稲城: "LRS", 若葉台: "LRS", 京王永山: "LRSEX", 京王多摩センター: "LRSEX",
+  京王堀之内: "LRS", 南大沢: "LRSEX", 多摩境: "LRS", 橋本: "LRSEX",
+};
+const TYPE_LETTER = { 各駅停車: "L", 快速: "R", 区間急行: "S", 急行: "E", 特急: "X" };
+let stopTableMap = null;
+// 折り返し予定の列車は、運行データの案内文がない。そこで、時刻表の停車・通過の並びを、種別ごとの停車駅と照らし合わせて、種別変更を推測する。
+// 種別変更は、高幡不動と京王多摩センターで行われることがほとんど。高幡不動は、特急が各駅に停まる京王高尾線に入る手前の、北野までの区間だけで判定する。
+function typeLetters(stretch) { // その区間の停車・通過と、矛盾しない種別の文字
+  if (!stopTableMap) stopTableMap = new Map(Object.entries(STOP_TABLE).map(([k, v]) => [normName(k), v]));
+  const set = new Set("LRSEX");
+  let n = 0;
+  for (const q of stretch) {
+    const pat = stopTableMap.get(normName(stationName(q.st)));
+    if (!pat) continue;
+    n++;
+    for (const c of [...set]) if (pat.includes(c) !== (q.pa === "1")) set.delete(c);
+  }
+  return { set, n };
+}
 function inferChange(t, stops) {
+  if (!state.cfg || !stops || stops.length < 4) return null;
   const from = String(t.sy_tr || t.sy);
-  const fromName = state.cfg && state.cfg.sy[from] && state.cfg.sy[from].name;
-  const to = state.cfg && Object.keys(state.cfg.sy).find((k) => state.cfg.sy[k].name === "各駅停車");
-  if (!to || !/^(急行|特急)$/.test(fromName || "") || !stops || stops.length < 4) return null;
-  if (!(lineOrder(stops[0].st) < lineOrder(stops[stops.length - 1].st))) return null; // 下りだけ
+  const fromL = TYPE_LETTER[(state.cfg.sy[from] && state.cfg.sy[from].name) || ""];
+  if (!fromL) return null;
+  const down = lineOrder(stops[0].st) < lineOrder(stops[stops.length - 1].st);
   const map = nameStMap();
-  const takahata = map.get("高幡不動"), kitano = map.get("北野");
-  for (const x of [takahata, "50"]) { // 高幡不動・京王多摩センター
+  const takahata = map.get(normName("高幡不動")), kitano = map.get(normName("北野"));
+  const inRange = (q) => !kitano || lineOrder(q.st) <= lineOrder(kitano);
+  const idOfLetter = (c) => Object.keys(state.cfg.sy).find((k) => TYPE_LETTER[state.cfg.sy[k].name] === c);
+  for (const x of [takahata, map.get(normName("京王多摩センター")) || "50"]) { // 高幡不動・京王多摩センター
     if (!x) continue;
     const i = stops.findIndex((q) => q.st === x && q.pa === "1");
     if (i < 1) continue;
-    const before = stops.slice(0, i);
-    let after = stops.slice(i + 1);
-    if (x === takahata && kitano) after = after.filter((q) => lineOrder(q.st) <= lineOrder(kitano));
-    if (before.some((q) => q.pa !== "1") && after.length >= 2 && after.every((q) => q.pa === "1")) return { st: x, from, to };
+    let before = stops.slice(0, i), after = stops.slice(i + 1);
+    if (x === takahata) { if (down) after = after.filter(inRange); else before = before.filter(inRange); }
+    const b = typeLetters(before), a = typeLetters(after);
+    if (b.n < 2 || a.n < 2 || !b.set.has(fromL) || a.set.has(fromL) || !a.set.size) continue;
+    const to = [...(down ? "LRSEX" : "XESRL")].find((c) => a.set.has(c)); // 複数残るときは、下りは各駅停車側、上りは優等側とみなす
+    const toId = idOfLetter(to);
+    if (toId) return { st: x, from, to: toId };
   }
   return null;
 }
