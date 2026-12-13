@@ -737,10 +737,13 @@ async function refresh() {
         const ti = sts.indexOf(T);
         if (from && ti >= sts.length - 1) return null; // 若葉台が終点の列車には、若葉台から乗れない
         if (passedStation(t, stops, T)) return null; // 現在位置から、もう若葉台を発車している(登校でも下校でも、発車後に消す)
+        if (!t.predicted && togoOf(t) !== null && togoOf(t) < 0) return null; // 駅名の照合で見逃したときの保険: 位置が、すでに若葉台より先
         const sched = from ? depT(stop) : arrT(stop);
         const delay = parseInt(t.dl, 10) || 0;
-        return { ...t, ki: t.predicted ? deriveKi(stops) : t.ki, sched, delay, eta: sched + delay * 60, sts, ti, stops, near: nearStation(t, T, stops), tracked: !t.predicted && !!t.posId && !(!from && ti >= sts.length - 1) };
-      }).filter((t) => t && t.ki && t.eta - now < 100 * 60 && (t.tracked ? t.eta - now > -30 * 60 : t.eta - now > -90)) // 現在位置が分かる列車は、若葉台を発車するまで残す(位置が分からない列車は、時刻で消す)
+        return { ...t, ki: t.predicted ? deriveKi(stops) : t.ki, sched, delay, eta: sched + delay * 60, sts, ti, stops, near: nearStation(t, T, stops), tracked: !t.predicted && !!t.posId, term: !from && ti >= sts.length - 1, togo: t.predicted ? null : togoOf(t) };
+      }).filter((t) => t && t.ki && t.eta - now < 100 * 60 && (from ? (t.tracked ? t.eta - now > -30 * 60 : t.eta - now > -90) // 下校: 現在位置が分かる列車は、若葉台を発車するまで残す(位置が分からない列車は、時刻で消す)
+        : t.term ? t.eta - now > -90 || (t.tracked && t.togo !== null && t.togo > 0 && t.eta - now > -30 * 60) // 登校・若葉台が終点の列車: 時刻で消す。ただし、位置がまだ若葉台に着いていない列車は残す
+        : t.tracked ? t.eta - now > -30 * 60 : t.eta - now > -90)) // 登校・若葉台を通る列車: 若葉台を発車するまで残す(位置が分からない列車は、時刻で消す)
         .sort((a, b) => a.eta - b.eta);
       // 臨時列車(末尾R)は時刻がないので、走行位置から、前後の列車との順序だけを推定して差し込む
       const withTogo = state.trains.map((t) => ({ ...t, togo: t.predicted ? null : togoOf(t) }));
