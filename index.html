@@ -368,8 +368,13 @@ function fmtHM(sec) {
   const s = sec % 86400;
   return `${Math.floor(s / 3600)}:${pad(Math.floor((s % 3600) / 60))}`;
 }
-function fmtCountdown(sec) {
-  if (sec <= 0) return "到着";
+// near: 若葉台に停車中("at")か、前の駅〜若葉台の間を走行中("run")かの印。予定の時刻を過ぎたとき、それ以外の場所にいる列車には「到着」と出さない
+function fmtCountdown(sec, near) {
+  if (sec <= 0) {
+    if (near === undefined) return "到着";
+    if (near === "at") return state.mode === "from" ? "発車待ち" : "到着";
+    return near === "run" ? "到着" : "予定より遅れ";
+  }
   const m = Math.floor(sec / 60);
   if (m >= 60) return `${Math.floor(m / 60)}時間${m % 60}分`;
   return `${m}:${pad(sec % 60)}`;
@@ -731,11 +736,11 @@ async function refresh() {
         const sts = stops.filter((x) => x.pa === "1").map((x) => x.st); // 停まる駅の並び(混雑度の探索・投稿に使う)
         const ti = sts.indexOf(T);
         if (from && ti >= sts.length - 1) return null; // 若葉台が終点の列車には、若葉台から乗れない
-        if (from && passedStation(t, stops, T)) return null; // 現在位置から、もう若葉台を発車している
+        if (passedStation(t, stops, T)) return null; // 現在位置から、もう若葉台を発車している(登校でも下校でも、発車後に消す)
         const sched = from ? depT(stop) : arrT(stop);
         const delay = parseInt(t.dl, 10) || 0;
-        return { ...t, ki: t.predicted ? deriveKi(stops) : t.ki, sched, delay, eta: sched + delay * 60, sts, ti, stops };
-      }).filter((t) => t && t.ki && t.eta - now > -90 && t.eta - now < 100 * 60)
+        return { ...t, ki: t.predicted ? deriveKi(stops) : t.ki, sched, delay, eta: sched + delay * 60, sts, ti, stops, near: nearStation(t), tracked: !t.predicted && !!t.posId && !(!from && ti >= sts.length - 1) };
+      }).filter((t) => t && t.ki && t.eta - now < 100 * 60 && (t.tracked ? t.eta - now > -30 * 60 : t.eta - now > -90)) // 現在位置が分かる列車は、若葉台を発車するまで残す(位置が分からない列車は、時刻で消す)
         .sort((a, b) => a.eta - b.eta);
       // 臨時列車(末尾R)は時刻がないので、走行位置から、前後の列車との順序だけを推定して差し込む
       const withTogo = state.trains.map((t) => ({ ...t, togo: t.predicted ? null : togoOf(t) }));
@@ -1006,6 +1011,18 @@ function togoOf(t) {
   return t.ki === "1" ? w - o : o - w;
 }
 
+// 列車が、若葉台に停車中("at")、または、前の駅(上り列車は京王永山、下り列車は稲城)から若葉台までの間を走行中("run")なら、その印を返す
+function nearStation(t) {
+  if (!t || t.predicted || !t.posId || !state.cfg) return null;
+  const T = CONFIG.STATION.st;
+  const e = /^E0*(\d+)$/.exec(t.posId);
+  if (e) return e[1] === T ? "at" : null;
+  const parts = (state.cfg.pos[t.posId] || "").split(/[～〜~]/).map((x) => normName(x.trim()));
+  if (parts.length !== 2) return null;
+  const a = nameStMap().get(parts[0]), b = nameStMap().get(parts[1]);
+  const prev = String(parseInt(T, 10) + (t.ki === "1" ? -1 : 1));
+  return a && b && [a, b].includes(T) && [a, b].includes(prev) ? "run" : null;
+}
 function passedStation(t, stops, st) {
   if (!t || t.predicted || !t.posId || !stops) return false;
   const at = (id) => stops.findIndex((x) => x.st === id);
@@ -1722,7 +1739,7 @@ function rowHtml(t, first, judge, limit) {
   return `<li class="row ${cls} ${first ? "first" : ""}">
     ${chipHtml(t, nt.split, nt.over)}
     <span><span class="dest">${esc(dest)}</span>${badge}</span>
-    ${susp ? `<span class="eta etaoff">運転見合わせの情報あり</span>` : `<span class="eta" data-eta="${t.eta}"></span>`}
+    ${susp ? `<span class="eta etaoff">運転見合わせの情報あり</span>` : `<span class="eta" data-eta="${t.eta}" data-near="${t.near || ""}"></span>`}
     <span class="meta">${esc(CONFIG.STATION.name)}${state.mode === "from" ? "発" : "着"}予定 ${fmtHM(t.eta)} ${delay}${t.swap ? `<span class="swaptag">${state.mode === "from" ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${susp ? "" : esc(where)}</span>
     ${susp && where ? `<span class="meta posbig">現在位置: ${esc(where)}</span>` : ""}
     ${(state.mode === "from" ? t.ti < t.sts.length - 1 : t.ti > 0) ? `<span class="meta">${crowdHtml(arrivalLeg(t), "")}</span>` : ""}
@@ -1733,7 +1750,7 @@ function rowHtml(t, first, judge, limit) {
 function tick() {
   const now = nowSec();
   document.querySelectorAll("[data-eta]").forEach((el) => {
-    el.textContent = fmtCountdown(Number(el.dataset.eta) - now);
+    el.textContent = fmtCountdown(Number(el.dataset.eta) - now, el.hasAttribute("data-near") ? el.dataset.near : undefined);
   });
   document.querySelectorAll("[data-leave]").forEach((el) => {
     const left = Number(el.dataset.leave) - now;
