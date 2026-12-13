@@ -76,6 +76,12 @@ ul{list-style:none; margin:0; padding:0}
 .late .eta{color:var(--ng)}
 .delay{color:var(--ng); font-weight:700}
 .legline{display:block}
+.chipsplit{position:relative; display:inline-block; min-width:2.2em; width:2.4em; padding:2px 0; background:none; box-shadow:none}
+.chipsplit i{position:absolute; top:0; right:0; bottom:0; left:0; font-style:normal; font-weight:700; font-size:.82em; line-height:2.1em; color:#fff}
+.chipsplit::after{content:"\00a0"; visibility:hidden}
+.chipsplit .a{clip-path:polygon(0 0, 62% 0, 38% 100%, 0 100%); text-align:left; padding-left:.25em; border-radius:4px 0 0 4px}
+.chipsplit .b{clip-path:polygon(62% 0, 100% 0, 100% 100%, 38% 100%); text-align:right; padding-right:.25em; border-radius:0 4px 4px 0}
+.trnote{display:block; color:var(--sub); font-size:13px}
 .etaoff{font-size:13px; color:var(--ng)}
 .first .etaoff{font-size:15px; line-height:1.3}
 .posbig{font-size:15px; font-weight:700; color:var(--ink)}
@@ -1200,10 +1206,7 @@ function transferNotice(j) {
 }
 
 function journeyRow(j, first, judge, limit, isLast) {
-  const chip = (t) => {
-    const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
-    return `<span class="chip ${esc(typeCls(t, sy))}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>`;
-  };
+  const legNotes = j.legs.map((l) => trainNotes(l.t, { sts: l.sts, i: l.i, j: l.j }));
   const from = state.mode === "from";
   const o = stationName(from ? CONFIG.STATION.st : state.origin), T = stationName(from ? state.dest : CONFIG.STATION.st);
   const direct = j.kind === "direct";
@@ -1231,12 +1234,13 @@ function journeyRow(j, first, judge, limit, isLast) {
     if (isLast) badge += `<span class="badge last">間に合う最終</span>`;
   }
   return `<li class="row ${cls} ${first ? "first" : ""}">
-    <span class="chips">${trs.map(chip).join("")}</span>
+    <span class="chips">${trs.map((t, k) => chipHtml(t, legNotes[k].split)).join("")}</span>
     <span><span class="dest">${esc(title)}</span>${badge}</span>
     ${keioState() === "suspended" ? `<span class="eta etaoff">運転見合わせの情報あり</span>` : `<span class="eta" data-eta="${j.dep}"></span>`}
     <span class="meta">${metaHtml} ${trs.some((t) => t.predicted) ? "<span class=\"delay\" style=\"color:var(--sub)\">折り返し予定</span> " : ""}${trs.some((t) => t.swap) ? `<span class="swaptag">${from ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${direct && delay > 0 ? `<span class="delay">約${delay}分遅れ</span>` : ""}</span>
     <span class="meta pos ${keioState() === "suspended" ? "posbig" : ""}">${keioState() === "suspended" ? "現在位置: " : ""}${(() => { const w = posText(trs[0]); return w ? `${trs.length > 1 ? "1本目: " : ""}${esc(w)}` : ""; })()}</span>
     ${transferNotice(j)}
+    ${legNotes.map((n, k) => notesHtml(n.notes, j.legs.length > 1 ? `${k + 1}本目: ` : "")).join("")}
     <span class="meta">${j.legs.map((l, k) => crowdHtml(l, j.legs.length > 1 ? `${k + 1}本目 ` : "")).join("")}</span>
   </li>`;
 }
@@ -1575,6 +1579,43 @@ function buildOriginSelect() {
   if (dsel.value !== state.dest) { state.dest = CONFIG.STATION.st; dsel.value = state.dest; }
 }
 
+// 列車の案内文(車両の両数・形式、途中で種別が変わる案内)。
+//   inf(例:「この列車は京王多摩センター駅で各駅停車 橋本行きとなります。」)は、そのまま表示する。
+//   ただし、乗る区間の途中で種別が変わるときは、案内文のかわりに、種別のアイコンを「変更前/変更後」の2色の斜めの表示にする。
+const INF_RE = /この列車は(.+?)駅で(.+?)[\s　]+(.+?)行き(?:と|に)なります/;
+function typeChange(t) {
+  const m = INF_RE.exec(t.inf || "");
+  if (!m || !state.cfg) return null;
+  const to = Object.keys(state.cfg.sy).find((k) => state.cfg.sy[k].name === m[2].trim());
+  const st = nameStMap().get(normName(m[1].trim()));
+  return to && st ? { st, from: String(t.sy_tr || t.sy), to } : null;
+}
+// ctx: { sts, i, j } 乗る区間(sts の i 番目から j 番目まで)。i < 変更駅 < j のときだけ、種別変更を挟むとみなす
+function trainNotes(t, ctx) {
+  if (!t || t.predicted) return { notes: [], split: null };
+  const notes = [];
+  let split = null;
+  if (t.inf) {
+    const tc = typeChange(t);
+    const c = tc && ctx && ctx.sts ? ctx.sts.indexOf(tc.st) : -1;
+    if (tc && c > ctx.i && c < ctx.j) split = tc;
+    else notes.push(String(t.inf));
+  }
+  const sr = parseInt(t.sr, 10);
+  if (sr && sr !== 10) notes.push(`${sr}両編成です。停車位置にご注意ください。`);
+  if (String(t.sk) === "2") notes.push("5号車の3・4番ドア付近に、座席のないスペース(ひだまりスペース)があります。");
+  if (String(t.sk) === "5") notes.push("座席の数が通常の車両より少ないため、座れる可能性が下がり、車内が混みやすくなります。");
+  return { notes, split };
+}
+// 種別のアイコン。種別変更を挟むときは、左に変更前、右に変更後を、斜めにつないだ2色で出す
+function chipHtml(t, split) {
+  const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
+  if (!split) return `<span class="chip ${esc(typeCls(t, sy))}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>`;
+  const a = state.cfg.sy[split.from] || {}, b = state.cfg.sy[split.to] || {};
+  return `<span class="chip chipsplit" title="${esc(a.name || "")}から${esc(b.name || "")}に変わります"><i class="a t${esc(split.from)}">${esc(a.iconname || "")}</i><i class="b t${esc(split.to)}">${esc(b.iconname || "")}</i></span>`;
+}
+const notesHtml = (notes, prefix) => notes.map((n) => `<span class="meta trnote">${esc(prefix)}${esc(n)}</span>`).join("");
+
 // 列車の現在位置の文。停車中なら「○○駅に停車中」、走行中なら「○○駅間を走行中」(駅と駅の間にいるとき)
 // 京王線の運行情報から、画面の出し方を決める。"suspended"=運転見合わせ・一部運転見合わせ(カウントダウンを出さない) / "delayed"=遅れ(カウントダウンは出すが、変わることがある)
 function keioState() {
@@ -1620,16 +1661,18 @@ function rowHtml(t, first, judge, limit) {
   const destName = t.destName || state.cfg.ik[t.ik_tr] || state.cfg.ik[t.ik] || "";
   const dest = destLabel(destName);
   const where = posText(t), susp = keioState() === "suspended";
+  const nt = trainNotes(t, t.sts && t.sts.length ? (state.mode === "from" ? { sts: t.sts, i: t.ti, j: t.sts.length } : { sts: t.sts, i: -1, j: t.ti }) : null);
   let cls = "", badge = "";
   if (judge) ({ cls, badge } = judgeFor(t.eta, limit, 1));
   const delay = t.delay > 0 ? `<span class="delay">約${t.delay}分遅れ</span> ` : "";
   return `<li class="row ${cls} ${first ? "first" : ""}">
-    <span class="chip ${esc(typeCls(t, sy))}" title="${esc(sy.name || "")}">${esc(sy.iconname || "")}</span>
+    ${chipHtml(t, nt.split)}
     <span><span class="dest">${esc(dest)}</span>${badge}</span>
     ${susp ? `<span class="eta etaoff">運転見合わせの情報あり</span>` : `<span class="eta" data-eta="${t.eta}"></span>`}
     <span class="meta">${esc(CONFIG.STATION.name)}${state.mode === "from" ? "発" : "着"}予定 ${fmtHM(t.eta)} ${delay}${t.swap ? `<span class="swaptag">${state.mode === "from" ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${susp ? "" : esc(where)}</span>
     ${susp && where ? `<span class="meta posbig">現在位置: ${esc(where)}</span>` : ""}
     ${(state.mode === "from" ? t.ti < t.sts.length - 1 : t.ti > 0) ? `<span class="meta">${crowdHtml(arrivalLeg(t), "")}</span>` : ""}
+    ${notesHtml(nt.notes, "")}
   </li>`;
 }
 
