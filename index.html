@@ -1595,17 +1595,22 @@ function typeChange(t) {
 // 折り返し予定の列車は、運行データの案内文がない。そこで、時刻表の停車・通過の並びから、種別変更を推測する。
 // 種別変更は、高幡不動と京王多摩センターで行われることがほとんどで、下りは、優等種別から各駅停車に変わる。
 // 変更駅の手前に通過駅があり、変更駅から先がすべて停車なら、そこで各駅停車に変わるとみなす(上りは、変更後の種別が分からないので、推測しない)。
-const CHANGE_STATIONS = ["31", "50"]; // 高幡不動・京王多摩センター
+// 優等種別は、急行と特急だけ。京王高尾線(北野〜高尾山口)は、特急が各駅に停まるので、高幡不動の判定は、高幡不動〜北野の区間だけで行う。
 function inferChange(t, stops) {
   const from = String(t.sy_tr || t.sy);
+  const fromName = state.cfg && state.cfg.sy[from] && state.cfg.sy[from].name;
   const to = state.cfg && Object.keys(state.cfg.sy).find((k) => state.cfg.sy[k].name === "各駅停車");
-  if (!to || from === to || !stops || stops.length < 4) return null;
-  if (state.cfg.sy[from] && /ライナー|Mt/.test(state.cfg.sy[from].name || "")) return null;
+  if (!to || !/^(急行|特急)$/.test(fromName || "") || !stops || stops.length < 4) return null;
   if (!(lineOrder(stops[0].st) < lineOrder(stops[stops.length - 1].st))) return null; // 下りだけ
-  for (const x of CHANGE_STATIONS) {
+  const map = nameStMap();
+  const takahata = map.get("高幡不動"), kitano = map.get("北野");
+  for (const x of [takahata, "50"]) { // 高幡不動・京王多摩センター
+    if (!x) continue;
     const i = stops.findIndex((q) => q.st === x && q.pa === "1");
     if (i < 1) continue;
-    const before = stops.slice(0, i), after = stops.slice(i + 1);
+    const before = stops.slice(0, i);
+    let after = stops.slice(i + 1);
+    if (x === takahata && kitano) after = after.filter((q) => lineOrder(q.st) <= lineOrder(kitano));
     if (before.some((q) => q.pa !== "1") && after.length >= 2 && after.every((q) => q.pa === "1")) return { st: x, from, to };
   }
   return null;
