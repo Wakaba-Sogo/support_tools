@@ -75,6 +75,7 @@ ul{list-style:none; margin:0; padding:0}
 .late .badge{background:var(--ng-bg); color:var(--ng)}
 .late .eta{color:var(--ng)}
 .delay{color:var(--ng); font-weight:700}
+.legline{display:block}
 .etaoff{font-size:13px; color:var(--ng)}
 .first .etaoff{font-size:15px; line-height:1.3}
 .posbig{font-size:15px; font-weight:700; color:var(--ink)}
@@ -1207,15 +1208,21 @@ function journeyRow(j, first, judge, limit, isLast) {
   const o = stationName(from ? CONFIG.STATION.st : state.origin), T = stationName(from ? state.dest : CONFIG.STATION.st);
   const direct = j.kind === "direct";
   const trs = j.legs.map((l) => l.t);
-  let title, meta;
+  let title, meta, metaHtml;
   if (direct) {
     const t0 = trs[0];
     const dn = t0.destName || state.cfg.ik[t0.ik_tr] || state.cfg.ik[t0.ik] || "";
     title = destLabel(dn);
     meta = `${o}発 ${fmtHM(j.dep)} → ${T}着 ${fmtHM(j.arr)}`;
+    metaHtml = esc(meta);
   } else {
     title = `${j.legs.slice(0, -1).map((l) => l.toName).join("・")}で乗り換え`;
-    meta = `${o}発 ${fmtHM(j.dep)}` + j.legs.slice(0, -1).map((l, i) => ` → ${l.toName}着 ${fmtHM(l.arr)}、${l.toName}発 ${fmtHM(j.legs[i + 1].dep)}`).join("") + ` → ${T}着 ${fmtHM(j.arr)}`;
+    // 乗り換えがあるときは、列車ごとに行を分け、発着時刻の横に、その列車の遅れを出す
+    metaHtml = j.legs.map((l, k) => {
+      const from = k === 0 ? o : j.legs[k - 1].toName;
+      const dl = parseInt(l.t.dl, 10) || 0;
+      return `<span class="legline">${k + 1}本目: ${esc(from)}発 ${fmtHM(l.dep)} → ${esc(k === j.legs.length - 1 ? T : l.toName)}着 ${fmtHM(l.arr)}${dl > 0 ? ` <span class="delay">約${dl}分遅れ</span>` : ""}</span>`;
+    }).join("");
   }
   const delay = Math.max(...trs.map((t) => parseInt(t.dl, 10) || 0));
   let cls = "", badge = "";
@@ -1227,7 +1234,7 @@ function journeyRow(j, first, judge, limit, isLast) {
     <span class="chips">${trs.map(chip).join("")}</span>
     <span><span class="dest">${esc(title)}</span>${badge}</span>
     ${keioState() === "suspended" ? `<span class="eta etaoff">運転見合わせの情報あり</span>` : `<span class="eta" data-eta="${j.dep}"></span>`}
-    <span class="meta">${esc(meta)} ${trs.some((t) => t.predicted) ? "<span class=\"delay\" style=\"color:var(--sub)\">折り返し予定</span> " : ""}${trs.some((t) => t.swap) ? `<span class="swaptag">${from ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${delay > 0 ? `<span class="delay">約${delay}分遅れ</span>` : ""}</span>
+    <span class="meta">${metaHtml} ${trs.some((t) => t.predicted) ? "<span class=\"delay\" style=\"color:var(--sub)\">折り返し予定</span> " : ""}${trs.some((t) => t.swap) ? `<span class="swaptag">${from ? "車両交換のため若葉台に停車します(発車時刻は目安です)" : "車両交換のため若葉台に臨時停車する可能性があります"}</span> ` : ""}${direct && delay > 0 ? `<span class="delay">約${delay}分遅れ</span>` : ""}</span>
     <span class="meta pos ${keioState() === "suspended" ? "posbig" : ""}">${keioState() === "suspended" ? "現在位置: " : ""}${(() => { const w = posText(trs[0]); return w ? `${trs.length > 1 ? "1本目: " : ""}${esc(w)}` : ""; })()}</span>
     ${transferNotice(j)}
     <span class="meta">${j.legs.map((l, k) => crowdHtml(l, j.legs.length > 1 ? `${k + 1}本目 ` : "")).join("")}</span>
