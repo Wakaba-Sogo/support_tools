@@ -734,7 +734,7 @@ async function refresh() {
         if (from && passedStation(t, stops, T)) return null; // 現在位置から、もう若葉台を発車している
         const sched = from ? depT(stop) : arrT(stop);
         const delay = parseInt(t.dl, 10) || 0;
-        return { ...t, ki: t.predicted ? deriveKi(stops) : t.ki, sched, delay, eta: sched + delay * 60, sts, ti };
+        return { ...t, ki: t.predicted ? deriveKi(stops) : t.ki, sched, delay, eta: sched + delay * 60, sts, ti, stops };
       }).filter((t) => t && t.ki && t.eta - now > -90 && t.eta - now < 100 * 60)
         .sort((a, b) => a.eta - b.eta);
       // 臨時列車(末尾R)は時刻がないので、走行位置から、前後の列車との順序だけを推定して差し込む
@@ -1078,6 +1078,7 @@ function findJourneys(trains, dias, o, target) {
       dir: dirOf(r.list, i, j),
       isTerminus: j === r.list.length - 1,
       sts: r.sts, // その列車が停まる駅(駅番号)の並び
+      stops: r.stops, // 通過駅も含む時刻表(種別変更の推定に使う)
       i, j,       // sts のうち、乗る駅と降りる駅の位置
     });
 
@@ -1206,7 +1207,7 @@ function transferNotice(j) {
 }
 
 function journeyRow(j, first, judge, limit, isLast) {
-  const legNotes = j.legs.map((l) => trainNotes(l.t, { sts: l.sts, i: l.i, j: l.j }));
+  const legNotes = j.legs.map((l) => trainNotes(l.t, { sts: l.sts, stops: l.stops, i: l.i, j: l.j }));
   const from = state.mode === "from";
   const o = stationName(from ? CONFIG.STATION.st : state.origin), T = stationName(from ? state.dest : CONFIG.STATION.st);
   const direct = j.kind === "direct";
@@ -1591,17 +1592,35 @@ function typeChange(t) {
   return to && st ? { st, from: String(t.sy_tr || t.sy), to } : null;
 }
 // ctx: { sts, i, j } 乗る区間(sts の i 番目から j 番目まで)。i < 変更駅 < j のときだけ、種別変更を挟むとみなす
+// 折り返し予定の列車は、運行データの案内文がない。そこで、時刻表の停車・通過の並びから、種別変更を推測する。
+// 種別変更は、高幡不動と京王多摩センターで行われることがほとんどで、下りは、優等種別から各駅停車に変わる。
+// 変更駅の手前に通過駅があり、変更駅から先がすべて停車なら、そこで各駅停車に変わるとみなす(上りは、変更後の種別が分からないので、推測しない)。
+const CHANGE_STATIONS = ["31", "50"]; // 高幡不動・京王多摩センター
+function inferChange(t, stops) {
+  const from = String(t.sy_tr || t.sy);
+  const to = state.cfg && Object.keys(state.cfg.sy).find((k) => state.cfg.sy[k].name === "各駅停車");
+  if (!to || from === to || !stops || stops.length < 4) return null;
+  if (state.cfg.sy[from] && /ライナー|Mt/.test(state.cfg.sy[from].name || "")) return null;
+  if (!(lineOrder(stops[0].st) < lineOrder(stops[stops.length - 1].st))) return null; // 下りだけ
+  for (const x of CHANGE_STATIONS) {
+    const i = stops.findIndex((q) => q.st === x && q.pa === "1");
+    if (i < 1) continue;
+    const before = stops.slice(0, i), after = stops.slice(i + 1);
+    if (before.some((q) => q.pa !== "1") && after.length >= 2 && after.every((q) => q.pa === "1")) return { st: x, from, to };
+  }
+  return null;
+}
+// ctx: { sts, stops, i, j } 乗る区間(sts の i 番目から j 番目まで)。i < 変更駅 < j のときだけ、種別変更を挟むとみなす
 function trainNotes(t, ctx) {
-  if (!t || t.predicted) return { notes: [], split: null };
+  if (!t) return { notes: [], split: null, over: null };
   const notes = [];
   let split = null, over = null;
-  if (t.inf) {
-    const tc = typeChange(t);
-    const c = tc && ctx && ctx.sts ? ctx.sts.indexOf(tc.st) : -1;
-    if (tc && c > ctx.i && c < ctx.j) split = tc;
-    else if (tc && c >= 0 && ctx.i >= c) over = tc.to; // 種別が変わる駅から(またはその先から)乗るときは、変更後の種別だけを出す(案内文は出さない)
-    else notes.push(String(t.inf));
-  }
+  const tc = t.predicted ? (ctx && ctx.stops ? inferChange(t, ctx.stops) : null) : t.inf ? typeChange(t) : null;
+  const c = tc && ctx && ctx.sts ? ctx.sts.indexOf(tc.st) : -1;
+  if (tc && c > ctx.i && c < ctx.j) split = tc;
+  else if (tc && c >= 0 && ctx.i >= c) over = tc.to; // 種別が変わる駅から(またはその先から)乗るときは、変更後の種別だけを出す(案内文は出さない)
+  else if (t.inf && !t.predicted) notes.push(String(t.inf));
+  if (t.predicted) return { notes, split, over };
   const sr = parseInt(t.sr, 10);
   if (sr && sr !== 10) notes.push(`${sr}両編成です。停車位置にご注意ください。`);
   if (String(t.sk) === "2") notes.push("5号車の3・4番ドア付近に、座席のないスペース(ひだまりスペース)があります。");
@@ -1663,7 +1682,7 @@ function rowHtml(t, first, judge, limit) {
   const destName = t.destName || state.cfg.ik[t.ik_tr] || state.cfg.ik[t.ik] || "";
   const dest = destLabel(destName);
   const where = posText(t), susp = keioState() === "suspended";
-  const nt = trainNotes(t, t.sts && t.sts.length ? (state.mode === "from" ? { sts: t.sts, i: t.ti, j: t.sts.length } : { sts: t.sts, i: -1, j: t.ti }) : null);
+  const nt = trainNotes(t, t.sts && t.sts.length ? (state.mode === "from" ? { sts: t.sts, stops: t.stops, i: t.ti, j: t.sts.length } : { sts: t.sts, stops: t.stops, i: -1, j: t.ti }) : null);
   let cls = "", badge = "";
   if (judge) ({ cls, badge } = judgeFor(t.eta, limit, 1));
   const delay = t.delay > 0 ? `<span class="delay">約${t.delay}分遅れ</span> ` : "";
