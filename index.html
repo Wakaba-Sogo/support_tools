@@ -302,7 +302,8 @@ const CONFIG = {
   // 笹塚の「塚」の字に注意。点がある方が正式。
   HUBS: { "笹塚": 0, "明大前": 0, "桜上水": 0, "つつじヶ丘": 0, "調布": 0, "府中": 0, "高幡不動": 0, "北野": 0, "京王多摩センター": 0 },
   // 進行方向が逆になる乗り換え(上り→下り、下り→上り)を許す駅と、そのときの最小乗り換え時間(分)。ここにない駅では逆方向への乗り換えは認めない。
-  REVERSE_MIN: { "調布": 3 },
+  REVERSE_MIN: { "調布": 3 },        // 逆方向への乗り換えに必要な時間(分)。これを切ると警告を出す
+  REVERSE_FLOOR: { "調布": 2 },      // 警告つきで案内に出す、乗り換え時間の下限(分)
   // 対象外にする駅(乗る駅のメニューにも出さない)
   MAX_TRIPS: 3, // 乗る列車の最大数(3なら、乗り換え2回まで)
   EXCLUDED_NAMES: ["府中競馬正門前", "多摩動物公園"],
@@ -1123,7 +1124,7 @@ function findJourneys(trains, dias, o, target) {
           const nd = dirOf(r.list, i, i + 1);
           const reverse = f.dir && nd && nd !== f.dir;
           if (reverse && !(hub.name in CONFIG.REVERSE_MIN)) continue; // 調布以外では逆方向へ乗り換えない
-          const minT = (reverse ? CONFIG.REVERSE_MIN[hub.name] : hub.min) * 60;
+          const minT = (reverse ? CONFIG.REVERSE_FLOOR[hub.name] : hub.min) * 60; // 逆方向は、3分を切るものも、警告つきで残す(表示側で警告)
           if (r.list[i].dep < f.arr + minT) continue;
           scan(r, i, f.legs, f.dir, f.st);
         }
@@ -1189,10 +1190,10 @@ function transferNotice(j) {
     const a = j.legs[k], b = j.legs[k + 1];
     const need = CONFIG.REVERSE_MIN[a.toName];
     if (need === undefined || !a.dir || !b.dir || a.dir === b.dir) continue; // 調布で、逆方向へ乗り換えるときだけ
-    const slack = Math.floor((b.dep - a.arr) / 60) - need; // 乗り換えに最低限かかる時間を引いた、ゆとり(分)
+    const gap = b.dep - a.arr;                   // 着いてから次の列車が出るまで(秒)。余裕も含む。遅れもすでに入っている
     const late = parseInt(a.t.dl, 10) || 0;
-    const warn = slack <= 2 || (late > 0 && slack <= 4);
-    out.push(`<span class="meta ${warn ? "delay" : ""}">${esc(a.toName)}での乗り継ぎ: 余裕あと${slack}分${late > 0 ? `(1本目が約${late}分遅れ)` : ""}${warn ? "。遅れが広がると、次の列車に間に合わない可能性があります" : ""}</span>`);
+    const warn = gap < need * 60;                // 3分を切ったら警告
+    out.push(`<span class="meta ${warn ? "delay" : ""}">${esc(a.toName)}での乗り換え時間: ${Math.floor(gap / 60)}分${late > 0 ? `(1本目が約${late}分遅れ)` : ""}${warn ? `。${need}分を切っているため、次の列車に乗れない可能性があります` : ""}</span>`);
   }
   return out.join("");
 }
