@@ -186,7 +186,7 @@ footer a{color:var(--sub)}
     <p>【ホーム画面に追加】iPhone は共有ボタンから「ホーム画面に追加」、Android はメニューから「ホーム画面に追加」または「インストール」を選ぶと、アプリのようにすぐ開けます。<button type="button" id="installBtn" hidden>ホーム画面に追加</button></p>
     <p>天気データ: <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo.com</a>(CC BY 4.0)</p>
     <p id="contact"></p>
-    <p><a href="terms.html">利用規約</a> / <a href="privacy.html">プライバシーポリシー</a></p>
+    <p><a href="updates.html">更新情報</a> / <a href="terms.html">利用規約</a> / <a href="privacy.html">プライバシーポリシー</a> / <a href="updates.html">バージョン 1.0</a></p>
     <p><a href="#" id="adminLink">管理者</a></p>
     <p>若葉総合高校や京王電鉄の公式ツールではなく、有志による非公式のツールです。運行の最新情報は、京王電鉄の公式サイトやアプリで確認してください。</p>
     <p>折り返し列車の予測に用いる運用表は公式のものではなく、誤りを含む場合があります。運用表の内容を、京王電鉄などに問い合わせることはお控えください。</p>
@@ -1769,7 +1769,7 @@ $("#adminLink").addEventListener("click", (e) => {
 
 // 乗る駅の選択肢(設定の読み込み後に作る)
 function stationOptionsHtml(tLabel) {
-  const groups = [["京王線(競馬場線・動物園線を含む)", 1, 37], ["高尾線", 38, 43], ["相模原線", 44, 54]];
+  const groups = [["京王線", 1, 37], ["高尾線", 38, 43], ["相模原線", 44, 54]];
   const excluded = new Set(CONFIG.EXCLUDED_NAMES);
   const stations = state.cfg.pos_list.filter((p) => p.kind === "駅" && /^E0\d\d$/.test(p.ID) && !excluded.has(normName(p.name)))
     .map((p) => ({ st: String(parseInt(p.ID.slice(1), 10)), name: p.name, n: parseInt(p.ID.slice(1), 10) }));
