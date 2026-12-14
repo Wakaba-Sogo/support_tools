@@ -301,7 +301,6 @@ footer a{color:var(--sub)}
 /* ===== 設定(ここを書き換える) ===== */
 const CONFIG = {
   WORKER: "https://tsugaku-proxy.wakaba-sogo.workers.dev", // ← Workerのデプロイ先URL
-  WORKER_OLD: "https://tsugaku-proxy.fftdareka0715.workers.dev", // 変更前のURL。つながらないときだけ、予備として使う(サブドメインの変更が落ち着いたら、この行は消してよい)
   STATION: {
     st: "48",       // 時刻表APIの駅番号(若葉台)
     id: "E048",     // 位置情報APIの駅ID(若葉台)
@@ -423,16 +422,7 @@ function fmtCountdown(sec, near) {
 }
 
 /* ===== データ取得 ===== */
-// Workerへの通信。新しいURLにつながらないとき(サブドメインの変更前など)は、古いURLで試す。つながったほうを、次回から先に使う。
-let workerBase = CONFIG.WORKER;
-async function wfetch(path, init) {
-  const bases = workerBase === CONFIG.WORKER ? [CONFIG.WORKER, CONFIG.WORKER_OLD] : [CONFIG.WORKER_OLD, CONFIG.WORKER];
-  let err;
-  for (const b of bases.filter(Boolean)) {
-    try { const r = await fetch(b + path, init); workerBase = b; return r; } catch (e) { err = e; } // 通信そのものに失敗したときだけ、次のURLを試す
-  }
-  throw err;
-}
+const wfetch = (path, init) => fetch(CONFIG.WORKER + path, init); // Workerへの通信
 const api = (path) => wfetch(path).then((r) => {
   if (!r.ok) throw new Error(String(r.status));
   return r.json();
