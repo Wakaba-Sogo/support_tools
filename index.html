@@ -67,7 +67,7 @@ ul{list-style:none; margin:0; padding:0}
 .tm{background:#fff;color:#618e2b;box-shadow:inset 0 0 0 1px #618e2b}
 .dest{font-weight:700}
 .eta{font-variant-numeric:tabular-nums; text-align:right; font-weight:700}
-.meta{grid-column:2 / 4; font-size:13px; color:var(--sub)}
+.meta{grid-column:2 / 4; min-width:0; overflow-wrap:anywhere; font-size:13px; color:var(--sub)}
 .first{padding-top:16px; padding-bottom:16px}
 .first .eta{font-size:36px; line-height:1.1}
 .badge{display:inline-block; margin-left:6px; padding:0 8px; border-radius:99px; font-size:12px; font-weight:700}
@@ -76,6 +76,7 @@ ul{list-style:none; margin:0; padding:0}
 .late .eta{color:var(--ng)}
 .delay{color:var(--ng); font-weight:700}
 .legline{display:block}
+.delay:not(.meta){display:inline-block; white-space:nowrap} /* 遅れの案内は1行にまとめ、入りきらないときは、案内の頭から改行する */
 .chipsplit{position:relative; display:inline-block; min-width:2.2em; width:2.4em; padding:2px 0; background:none; box-shadow:none}
 .chipsplit i{position:absolute; top:0; right:0; bottom:0; left:0; font-style:normal; font-weight:700; font-size:.82em; line-height:2.1em; color:#fff}
 .chipsplit::after{content:"\00a0"; visibility:hidden}
@@ -109,7 +110,8 @@ footer{font-size:12px; color:var(--sub); margin-top:24px}
 .alert.ok{background:var(--ok-bg); color:var(--ok)}
 .alert.ok b{font-size:14px}
 .alert a{color:inherit; font-weight:700; text-decoration:underline}
-.crowd{margin-right:12px; white-space:nowrap}
+.crowd{display:inline-block; max-width:100%; margin-right:12px} /* 端まで来たら、まとまりごとに改行する */
+.crowd .lv,.crowd .sub,.crowd .postbtn{white-space:nowrap}
 .lv{font-weight:700}
 .lv1,.lv2{color:var(--ok)}
 .lv3{color:var(--warn)}
@@ -298,7 +300,23 @@ const CONFIG = {
     // 他の駅に対応するときは、ここを変更する。
     isCandidate: (t) => t.line === "S" || (t.line === "K" && t.ki === "1" && t.ik_tr === "054"),
   },
-  WALK_MIN: 10,   // 駅から校門までの徒歩(分)
+  WALK_MIN: 10,   // 駅から校門までの徒歩(分)。下校(校門から駅へ)で使う
+  // 登校の道にある、信号のある交差点(T字路。若葉台駅から校門へ向かう側を渡る)。
+  // 2026年1月19〜23日の平日5日間の観測から、信号の周期と、混雑の程度を作った。
+  CROSS: {
+    BEFORE_MIN: 1.5,   // 駅から交差点までの徒歩(分)
+    AFTER_MIN: 7,      // 交差点から校門までの徒歩(分)
+    CYCLE: 105,        // 信号の1周期(秒)。7時台以降。6時台までは96秒なので、7時より前は平均で見積もる
+    GREEN: 26,         // 歩行者が渡れる時間(秒)
+    GRACE: 8,          // 青になってから、これだけの秒数までに着けば、そのまま渡れるとみなす
+    FROM: 7 * 3600,    // この時刻以降だけ、位相から待ち時間を計算する
+    // 曜日(1=月〜5=金)ごとの、歩行者信号が青になる位置(0〜104秒。0時0分0秒からの経過を105で割った余り)。曜日で固定。
+    PHASE: {1: 91, 2: 9, 3: 12, 4: 93, 5: 101},
+    // 渡り切れずに、次の青まで待つ人の割合(周期の何回分か)。A(15人以上が渡り切れない)=0.6、B(1人以上が渡り切れない)=0.25、それ以外=0 で計算した、5日分の平均。
+    // キーは、青になる時刻の分(0時0分からの分)。7:30〜8:15。範囲の外は、端の値を使う。
+    EXTRA: {450:0.0,451:0.0,452:0.0,453:0.0,454:0.0,455:0.0,456:0.0,457:0.0,458:0.0,459:0.0,460:0.0,461:0.0,462:0.0,463:0.0,464:0.0,465:0.0,466:0.0,467:0.0,468:0.0,469:0.0,470:0.0,471:0.0,472:0.0,473:0.0,474:0.0,475:0.0,476:0.0,477:0.0,478:0.0,479:0.2,480:0.2,481:0.27,482:0.3,483:0.28,484:0.1,485:0.08,486:0.08,487:0.07,488:0.07,489:0.08,490:0.15,491:0.16,492:0.16,493:0.3,494:0.36,495:0.6},
+    LEFT_WEIGHT: { A: 0.6, B: 0.25 },
+  },
   BUFFER_MIN: 3,  // 靴の履き替え・教室移動の余裕(分)
   TIGHT_MIN: 3,           // 余裕がこれ未満なら「ぎりぎり」と表示する(分)。直通のとき
   TIGHT_MIN_TRANSFER: 5,  // 乗り換えがあるときは、少しの遅れで間に合わなくなるので、大きめにする(分)
@@ -787,7 +805,13 @@ function render() {
   state.leave = null; // 家(校門)を出る目安を出すときに、あとで設定される
   // 登校: 若葉台駅に着いていたい時刻。下校: 校門を出て歩いて若葉台駅に着く時刻(これ以降に発車する電車に乗れる)
   const reach = Math.max(nowSec(), state.gateAt || 0) + (CONFIG.WALK_MIN + wx.min) * 60;
-  const limit = from ? reach : deadline - (CONFIG.WALK_MIN + CONFIG.BUFFER_MIN + wx.min) * 60;
+  state.limitAt = from || noSchool ? null : (arr) => deadline - (CONFIG.BUFFER_MIN + wx.min) * 60 - walkToSchoolSec(arr);
+  let limit = from ? reach : deadline - (CONFIG.BUFFER_MIN + wx.min) * 60;
+  let crossMin = 0;
+  if (!from && !noSchool) { // 画面に出す目安は、平均の待ち時間で計算する(列車ごとの判定は、信号の位相から細かく出す)
+    for (let n = 0; n < 4; n++) limit = deadline - (CONFIG.BUFFER_MIN + wx.min) * 60 - walkToSchoolSec(limit, true);
+    crossMin = walkToSchoolSec(limit, true) / 60;
+  }
   const judge = (from || (!noSchool && nowSec() <= deadline)) && keioState() !== "suspended"; // 登校時刻を過ぎたら判定しない
   const banner = state.special ? `<div class="sub"><b>特別日程: ${esc(state.special.name)}</b>(今日は通常と登校時刻が違います)</div>${state.special.note ? `<div class="sub note-text">${esc(state.special.note)}</div>` : ""}` : "";
 
@@ -797,7 +821,7 @@ function render() {
     : noSchool ? `${banner}<b>この日は登校しません</b>(${esc(pat.label.replace(/[(（]登校なし[)）]$/, ""))})
     <div class="sub">登校時刻はありません。電車の時刻だけ表示します</div>`
     : `${banner}${esc(CONFIG.STATION.name)}駅に <b>${fmtHM(limit)}</b> までに着けば間に合います
-    <div class="sub">${pat.deadline} − 徒歩${CONFIG.WALK_MIN}分 − 余裕${CONFIG.BUFFER_MIN}分${wx.min ? ` − ${wx.label}のための余裕${wx.min}分` : ""}</div>`;
+    <div class="sub">${pat.deadline} − 徒歩約${Math.round(crossMin)}分 − 余裕${CONFIG.BUFFER_MIN}分${wx.min ? ` − ${wx.label}のための余裕${wx.min}分` : ""}</div>${crossNote(limit)}`;
 
   // 京王線の運行情報。平常(jyokyo_1)のときは緑、それ以外は赤で表示する。取得できていないときは何も出さない。
   const u = state.unkou;
@@ -841,7 +865,25 @@ function arrivalBoards(judge, limit) {
 
 /* ===== 間に合うかどうかの判定 ===== */
 // 余裕が小さいときは「ぎりぎり」にする。乗り換えがあるときは、少しの遅れで乗り継げなくなるので、基準を大きくする。
+// 駅(若葉台)に着く時刻から、交差点の待ちを含めた、校門までの徒歩(秒)を出す。dowは曜日(1=月〜5=金)
+const AVG_CROSS_WAIT = (() => { const c = 105, g = 26; return ((c - g) * (c - g)) / (2 * c); })(); // 信号の位相が分からないときの、赤で待つ平均の秒数(約30秒)
+function crossDelaySec(x, mean) { // 交差点に着く時刻 x(秒)から、渡り始めるまでに待つ秒数
+  const C = CONFIG.CROSS, dow = jstDow();
+  const m = Math.min(495, Math.max(450, Math.floor(x / 60)));
+  const extra = (x >= C.FROM ? C.EXTRA[m] || 0 : 0) * C.CYCLE;
+  const phase = C.PHASE[dow];
+  if (mean || phase === undefined || x < C.FROM) return AVG_CROSS_WAIT + extra;
+  const k = Math.ceil((x - C.GRACE - phase) / C.CYCLE);
+  return Math.max(0, phase + k * C.CYCLE - x) + extra;
+}
+function walkToSchoolSec(arr, mean) {
+  const C = CONFIG.CROSS;
+  return (C.BEFORE_MIN + C.AFTER_MIN) * 60 + crossDelaySec(arr + C.BEFORE_MIN * 60, mean);
+}
+function jstDow() { return new Date(Date.now() + 9 * 3600e3 - (nowSec() >= 24 * 3600 ? 86400e3 : 0)).getUTCDay(); }
+const limitOf = (arr, limit) => (state.limitAt ? state.limitAt(arr) : limit); // 登校: 駅に着く時刻ごとに、間に合う限度が変わる(交差点の信号の待ち)
 function judgeOf(arr, limit, legs) {
+  limit = limitOf(arr, limit);
   const margin = Math.round((limit - arr) / 60);
   if (arr > limit) return { cls: "late", badge: `<span class="badge">遅刻の可能性</span>` };
   const tight = margin < (legs > 1 ? CONFIG.TIGHT_MIN_TRANSFER : CONFIG.TIGHT_MIN);
@@ -850,6 +892,14 @@ function judgeOf(arr, limit, legs) {
     : { cls: "ok", badge: `<span class="badge">間に合う(あと${margin}分余裕)</span>` };
 }
 
+// 交差点の注意書き。徒歩に、交差点で信号を待つ時間(平均)を含めている。混む時間帯は、渡り切れずにもう1回待つ人が出やすい。
+function crossNote(at) {
+  const C = CONFIG.CROSS, x = at + C.BEFORE_MIN * 60;
+  const e = x >= C.FROM ? C.EXTRA[Math.min(495, Math.max(450, Math.floor(x / 60)))] || 0 : 0;
+  const waitMin = Math.round(crossDelaySec(x, true) / 6) / 10;
+  const level = e >= 0.3 ? "渡り切れずに信号をもう1回待つ人が、かなり出ます" : e >= 0.1 ? "渡り切れずに信号をもう1回待つ人が、出ることがあります" : "";
+  return `<div class="sub">通学路の交差点の信号待ち(約${waitMin}分)を含めて計算しています。${level ? `この時間帯は、${level}。` : ""}</div>`;
+}
 // 下校: 校門を出て歩いて駅に着く時刻(reach)より後に発車する電車に乗れる。余裕が2分未満なら「ぎりぎり」。
 function judgeFor(sec, limit, legs) {
   if (state.mode !== "from") return judgeOf(sec, limit, legs);
@@ -1085,6 +1135,18 @@ function findJourneys(trains, dias, o, target) {
     return b > a ? 1 : -1;
   };
 
+  // 調布で逆方向へ乗り換えてよいのは、京王線の京王八王子・高尾山口方面と、相模原線の橋本方面との間だけ(同じ側へ折り返す乗り換えは出さない)
+  const sideOf = (st) => { // 調布の隣から見て、どちら側の駅か。"H"=京王八王子・高尾山口方面、"B"=橋本方面、それ以外は null
+    const keys = Object.keys(STOP_TABLE), c = keys.indexOf("調布"), b = keys.indexOf("京王多摩川"), k = keys.indexOf(stationName(st));
+    return k < 0 || c < 0 || b < 0 ? null : k > c && k < b ? "H" : k >= b ? "B" : null;
+  };
+  const chofuReverseOk = (inR, st, outR, i) => {
+    const a = inR.idx.get(st);
+    if (a === undefined || a < 1 || i + 1 >= outR.list.length) return false;
+    const from = sideOf(inR.list[a - 1].st), to = sideOf(outR.list[i + 1].st); // 調布の1つ前の駅(来た側)と、1つ先の駅(向かう側)
+    return !!from && !!to && from !== to;
+  };
+
   const found = [];
   for (const r1 of recs) {
     const io = r1.idx.get(o);
@@ -1154,6 +1216,7 @@ function findJourneys(trains, dias, o, target) {
           const nd = dirOf(r.list, i, i + 1);
           const reverse = f.dir && nd && nd !== f.dir;
           if (reverse && !(hub.name in CONFIG.REVERSE_MIN)) continue; // 調布以外では逆方向へ乗り換えない
+          if (reverse && !chofuReverseOk(f.r, f.st, r, i)) continue; // 調布では、京王線(京王八王子・高尾山口方面)と相模原線(橋本方面)の間だけ
           const minT = (reverse ? CONFIG.REVERSE_FLOOR[hub.name] : hub.min) * 60; // 逆方向は、3分を切るものも、警告つきで残す(表示側で警告)
           if (r.list[i].dep < f.arr + minT) continue;
           scan(r, i, f.legs, f.dir, f.st);
@@ -1198,10 +1261,10 @@ function journeyBoard(judge, limit) {
   let list = state.journeys.filter((j) => j.dep - now < 75 * 60).sort((a, b) => a.dep - b.dep);
   // 下校は、駅に着く時刻(limit)に3分足りないくらいの電車までを残し、乗れるもの(dep が limit 以降)を okList にする
   if (from) list = list.filter((j) => j.dep >= nowSec() || (!j.legs[0].t.predicted && j.legs[0].t.posId && j.dep >= nowSec() - 30 * 60)); // 間に合わない電車も、発車するまでは残す
-  const okList = keioState() === "suspended" ? [] : from ? list.filter((j) => j.dep >= limit) : judge ? list.filter((j) => j.arr <= limit) : [];
+  const okList = keioState() === "suspended" ? [] : from ? list.filter((j) => j.dep >= limit) : judge ? list.filter((j) => j.arr <= limitOf(j.arr, limit)) : [];
   const lastOk = !from && okList.length ? okList[okList.length - 1] : null;
   // 「最終」は、そのあとに出る遅刻の列車が見つかっているときだけ示す(まだ見えていない列車があるため)
-  const showLast = lastOk && list.some((j) => j.dep > lastOk.dep && j.arr > limit);
+  const showLast = lastOk && list.some((j) => j.dep > lastOk.dep && j.arr > limitOf(j.arr, limit));
   const leave = from ? leaveCardSchool(okList) : leaveCard(okList, showLast, lastOk);
   list = list.slice(0, from ? (okList[0] ? list.indexOf(okList[0]) + 5 : 6) : Math.min(10, Math.max(6, lastOk ? list.indexOf(lastOk) + 3 : 6))); // 下校: 間に合わない電車のあとに、乗れる電車を5本ほど出す
   const body = list.length
@@ -1223,7 +1286,7 @@ function transferNotice(j) {
     const gap = b.dep - a.arr;                   // 着いてから次の列車が出るまで(秒)。余裕も含む。遅れもすでに入っている
     const late = parseInt(a.t.dl, 10) || 0;
     const warn = gap < need * 60;                // 3分を切ったら警告
-    out.push(`<span class="meta ${warn ? "delay" : ""}">${esc(a.toName)}での乗り換え時間: ${Math.floor(gap / 60)}分${late > 0 ? `(1本目が約${late}分遅れ)` : ""}${warn ? `。${need}分を切っているため、次の列車に乗れない可能性があります` : ""}</span>`);
+    out.push(`<span class="meta ${warn ? "delay" : ""}">${esc(a.toName)}での乗り換え時間: ${Math.floor(gap / 60)}分${late > 0 ? `<span class="delay">(1本目が約${late}分遅れ)</span>` : ""}${warn ? `。${need}分を切っているため、次の列車に乗れない可能性があります` : ""}</span>`);
   }
   return out.join("");
 }
