@@ -276,6 +276,15 @@ footer a{color:var(--sub)}
   <button type="button" class="closebtn" id="myClose">閉じる</button>
 </dialog>
 
+<dialog id="crossDlg" aria-labelledby="crossTitle">
+  <h2 id="crossTitle">交差点の様子を投稿</h2>
+  <p class="sub">登校の道の信号がある交差点を、いま渡る(または渡った)ときの様子です。</p>
+  <div class="lvbtns" id="crossBtns"></div>
+  <p class="sub">投稿は匿名です。名前や位置情報は保存されません。投稿は、このあとの30分ほどの予測に使います。</p>
+  <p class="sub" id="crossMsg" role="status"></p>
+  <button type="button" class="closebtn" id="crossClose">閉じる</button>
+</dialog>
+
 <dialog id="crowdDlg" aria-labelledby="crowdTitle">
   <h2 id="crowdTitle">混雑度を投稿</h2>
   <label for="crowdSt">どの駅を出たあとの混み具合ですか</label>
@@ -316,6 +325,13 @@ const CONFIG = {
     // キーは、青になる時刻の分(0時0分からの分)。7:30〜8:15。範囲の外は、端の値を使う。
     EXTRA: {450:0.0,451:0.0,452:0.0,453:0.0,454:0.0,455:0.0,456:0.0,457:0.0,458:0.0,459:0.0,460:0.0,461:0.0,462:0.0,463:0.0,464:0.0,465:0.0,466:0.0,467:0.0,468:0.0,469:0.0,470:0.0,471:0.0,472:0.0,473:0.0,474:0.0,475:0.0,476:0.0,477:0.0,478:0.0,479:0.2,480:0.2,481:0.27,482:0.3,483:0.28,484:0.1,485:0.08,486:0.08,487:0.07,488:0.07,489:0.08,490:0.15,491:0.16,492:0.16,493:0.3,494:0.36,495:0.6},
     LEFT_WEIGHT: { A: 0.6, B: 0.25 },
+    // 電車の到着から、交差点に着く人の波を推定する。5日分の観測に合うように逆算した値(実際の乗客数の数え上げではない)。
+    REF_DEADLINE: "8:30",  // 観測した日の登校時刻の目安。日程の登校時刻がこれと違う日は、人の波も同じ分だけずれると考える
+    K: 60,                 // 1回の青で渡れる人数
+    LAG: 100,               // 電車の到着から、交差点に人が着きはじめるまで(秒)
+    SPREAD: 120,            // 人が交差点に着く時間の幅(秒)
+    // 若葉台に着く電車ごとの、交差点へ向かう人数。[電車が若葉台に着く時刻(秒), 人数]。u=上り(橋本方面から)、d=下り(新宿方面から)。観測のない電車は30人。
+    PROFILE: { u: [[25720, 30], [25900, 30], [26140, 30], [26680, 30], [27220, 0], [27520, 0], [27880, 30], [28420, 0], [28600, 110], [29020, 80], [29680, 30], [29980, 30], [30760, 30], [31420, 30], [31840, 30]], d: [[25720, 30], [26200, 30], [26800, 0], [27520, 20], [28120, 20], [28600, 80], [29260, 80], [29740, 30], [30280, 30], [30940, 30], [31480, 30], [32020, 30]] },
   },
   BUFFER_MIN: 3,  // 靴の履き替え・教室移動の余裕(分)
   TIGHT_MIN: 3,           // 余裕がこれ未満なら「ぎりぎり」と表示する(分)。直通のとき
@@ -337,6 +353,13 @@ const CONFIG = {
   // 混雑度の5段階(1=いちばん空いている)
   CROWD: ["", "ガラガラ", "座れる", "座れない", "肩が触れる", "身動きできない"],
   // 投稿画面に出す目安(見えるもので判断する)
+  // 交差点の様子の投稿(1〜5。観測のE〜Aに対応)。[名前, 目安]
+  CROSS_LEVELS: [null,
+    ["ほぼ人がいない", "渡る人が10人未満で、ほとんど人がいない"],
+    ["スムーズに渡れる", "10人以上が渡るが、スムーズに渡れる"],
+    ["人が多いが渡り切れる", "20人以上が渡るが、一度の青で渡り切れる"],
+    ["渡り切れない人がいる", "一度の青で渡り切れなかった人が1人以上いる"],
+    ["渡り切れない人が多い", "一度の青で渡り切れなかった人が15人以上いる"]],
   CROWD_HINT: ["", "座席が半分以上空いている。席を選べる", "座席に少し空きがある。立っている人は少しいる", "座席は埋まっている。立つ場所には余裕があり、体は触れない", "つり革が埋まり、人と体が触れる。スマホは何とか見られる", "体が押される。スマホを見る・降りる動作がしにくい"],
   CONTACT_MAIL: "wakaso.tsugakunavi@gmail.com",
   CONTACT_FORM: "https://forms.cloud.microsoft/r/gaYaWaECz2", // 校内向けの問い合わせフォーム(Microsoft Forms)
@@ -724,6 +747,10 @@ async function refresh() {
     const needUnkou = !state.unkou || Date.now() - (state.unkouAt || 0) > 60e3;
     const [traffic, unkou] = await Promise.all([api("/api/traffic"), needUnkou ? api("/api/unkou").catch(() => null) : null]);
     if (unkou) { state.unkou = unkou; state.unkouAt = Date.now(); }
+    if (state.mode === "to" && (!state.crossAt || Date.now() - state.crossAt > 60e3) && nowSec() < 10 * 3600 && nowSec() > 6 * 3600) { // 朝の登校のときだけ、交差点の投稿を取る
+      state.crossAt = Date.now();
+      try { state.crossPosts = (await api("/api/cross")).map(([t, lv]) => { const d = new Date(t * 1000 + 9 * 3600e3); return [d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds(), lv]; }); } catch { /* 取れなければ、投稿なしで予測する */ }
+    }
     const T = CONFIG.STATION.st, from = state.mode === "from";
     const viewKey = `${state.mode}|${state.origin}|${state.dest}`;
     const listMode = from ? state.dest === T : state.origin === T; // 若葉台に着く(若葉台を発車する)列車の一覧を見るか
@@ -746,6 +773,14 @@ async function refresh() {
     }
     const candidates = [...live, ...predicted];
     const now = nowSec();
+    // 交差点の混み具合の予測に使う、若葉台に着く電車(向きと到着時刻)。表示している画面に関係なく集める
+    state.wave = candidates.filter((t) => !linerRule(t, null)).map((t) => {
+      const stops = dias.get(t.tr), stop = stopOf(stops, T);
+      if (!stop) return null;
+      const ki = t.predicted ? deriveKi(stops) : t.ki;
+      return ki === "0" || ki === "1" ? { ki, arr: arrT(stop) + (parseInt(t.dl, 10) || 0) * 60 } : null;
+    }).filter((w) => w && w.arr > now - 600);
+    state.waveAt = Date.now();
     if (listMode) {
       state.journeys = null;
       state.trains = candidates.filter((t) => !linerRule(t, null)).map((t) => { // 一覧には、京王ライナーは出さない
@@ -805,6 +840,7 @@ function render() {
   state.leave = null; // 家(校門)を出る目安を出すときに、あとで設定される
   // 登校: 若葉台駅に着いていたい時刻。下校: 校門を出て歩いて若葉台駅に着く時刻(これ以降に発車する電車に乗れる)
   const reach = Math.max(nowSec(), state.gateAt || 0) + (CONFIG.WALK_MIN + wx.min) * 60;
+  state.crossShift = from || noSchool ? 0 : deadline - parseHM(CONFIG.CROSS.REF_DEADLINE); // 日程の登校時刻に合わせて、人の波をずらす
   state.limitAt = from || noSchool ? null : (arr) => deadline - (CONFIG.BUFFER_MIN + wx.min) * 60 - walkToSchoolSec(arr);
   let limit = from ? reach : deadline - (CONFIG.BUFFER_MIN + wx.min) * 60;
   let crossMin = 0;
@@ -867,11 +903,76 @@ function arrivalBoards(judge, limit) {
 // 余裕が小さいときは「ぎりぎり」にする。乗り換えがあるときは、少しの遅れで乗り継げなくなるので、基準を大きくする。
 // 駅(若葉台)に着く時刻から、交差点の待ちを含めた、校門までの徒歩(秒)を出す。dowは曜日(1=月〜5=金)
 const AVG_CROSS_WAIT = (() => { const c = 105, g = 26; return ((c - g) * (c - g)) / (2 * c); })(); // 信号の位相が分からないときの、赤で待つ平均の秒数(約30秒)
+// 人数の目安を、電車の到着時刻から出す(前後の電車の値をなめらかにつなぐ。範囲の外は30人)
+function crossPeople(dir, t) {
+  const pts = CONFIG.CROSS.PROFILE[dir];
+  if (t <= pts[0][0] - 600 || t >= pts[pts.length - 1][0] + 600) return 30;
+  if (t <= pts[0][0]) return 30 + ((pts[0][1] - 30) * (t - (pts[0][0] - 600))) / 600;
+  for (let i = 1; i < pts.length; i++) if (t <= pts[i][0]) return pts[i - 1][1] + ((pts[i][1] - pts[i - 1][1]) * (t - pts[i - 1][0])) / (pts[i][0] - pts[i - 1][0]);
+  return 30;
+}
+let crossCache = null;
+// いま分かっている電車(state.wave)の到着から、信号の周期ごとの、渡る人数と渡り切れない人数を出す
+function crossModel(phase, shift) {
+  const C = CONFIG.CROSS, key = `${state.waveAt}|${phase}|${shift}`;
+  if (crossCache && crossCache.key === key) return crossCache.m;
+  const ev = [];
+  let maxArr = -1;
+  for (const w of state.wave || []) {
+    const n = crossPeople(w.ki === "0" ? "u" : "d", w.arr - shift);
+    maxArr = Math.max(maxArr, w.arr);
+    for (let i = 0; i < 10; i++) ev.push([w.arr + C.LAG + (C.SPREAD * (i + 0.5)) / 10, n / 10]);
+  }
+  ev.sort((a, b) => a[0] - b[0]);
+  const cycles = new Map();
+  if (ev.length) {
+    let carry = 0, ei = 0;
+    for (let k = Math.floor((ev[0][0] - phase) / C.CYCLE) - 1, kEnd = Math.ceil((ev[ev.length - 1][0] - phase) / C.CYCLE) + 3; k <= kEnd; k++) {
+      const st = phase + k * C.CYCLE;
+      let n = 0;
+      while (ei < ev.length && ev[ei][0] <= st + C.GRACE) n += ev[ei++][1];
+      const tot = n + carry, left = Math.max(0, tot - C.K);
+      cycles.set(k, { tot, left });
+      carry = left;
+    }
+  }
+  const m = { cycles, maxArr };
+  crossCache = { key, m };
+  return m;
+}
+// 交差点で、渡れずに次の青まで待つ時間の見込み(秒)。分かっている電車で足りるときは電車の到着から、足りないときは5日分の平均から出す
+function crossExtraSec(x, phase) {
+  return Math.max(0, crossBaseExtraSec(x, phase) + crossPostAdj(x, phase));
+}
+// 投稿された交差点の様子と、予測とのずれを、その時刻の前後10分に、だんだん弱めながら反映する
+function crossPostAdj(x, phase) {
+  const C = CONFIG.CROSS, posts = state.crossPosts || [];
+  if (!posts.length || x < C.FROM) return 0;
+  let sum = 0, w = 0;
+  for (const [t, level] of posts) {
+    const k = Math.max(0, 1 - Math.abs(x - t) / 600);
+    if (!k) continue;
+    const seen = (level >= 5 ? C.LEFT_WEIGHT.A : level === 4 ? C.LEFT_WEIGHT.B : 0) * C.CYCLE;
+    sum += k * (seen - crossBaseExtraSec(t, phase)); w += k;
+  }
+  return w ? sum / Math.max(w, 1.5) : 0; // 投稿が1件だけのときは、半分ほどだけ反映する
+}
+function crossBaseExtraSec(x, phase) {
+  const C = CONFIG.CROSS;
+  if (x < C.FROM) return 0;
+  const shift = state.crossShift || 0;
+  if (phase !== undefined && state.wave && state.wave.length) {
+    const m = crossModel(phase, shift);
+    if (m.maxArr >= x) { // x までに着く電車がすべて分かっている
+      const e = (k, depth) => { const c = m.cycles.get(k); return !c || c.tot <= 0 || depth > 3 ? 0 : (c.left / c.tot) * (C.CYCLE + e(k + 1, depth + 1)); };
+      return e(Math.ceil((x - C.GRACE - phase) / C.CYCLE), 0);
+    }
+  }
+  return (C.EXTRA[Math.min(495, Math.max(450, Math.floor((x - shift) / 60)))] || 0) * C.CYCLE;
+}
 function crossDelaySec(x, mean) { // 交差点に着く時刻 x(秒)から、渡り始めるまでに待つ秒数
-  const C = CONFIG.CROSS, dow = jstDow();
-  const m = Math.min(495, Math.max(450, Math.floor(x / 60)));
-  const extra = (x >= C.FROM ? C.EXTRA[m] || 0 : 0) * C.CYCLE;
-  const phase = C.PHASE[dow];
+  const C = CONFIG.CROSS, phase = C.PHASE[jstDow()];
+  const extra = crossExtraSec(x, phase);
   if (mean || phase === undefined || x < C.FROM) return AVG_CROSS_WAIT + extra;
   const k = Math.ceil((x - C.GRACE - phase) / C.CYCLE);
   return Math.max(0, phase + k * C.CYCLE - x) + extra;
@@ -895,10 +996,8 @@ function judgeOf(arr, limit, legs) {
 // 交差点の注意書き。徒歩に、交差点で信号を待つ時間(平均)を含めている。混む時間帯は、渡り切れずにもう1回待つ人が出やすい。
 function crossNote(at) {
   const C = CONFIG.CROSS, x = at + C.BEFORE_MIN * 60;
-  const e = x >= C.FROM ? C.EXTRA[Math.min(495, Math.max(450, Math.floor(x / 60)))] || 0 : 0;
   const waitMin = Math.round(crossDelaySec(x, true) / 6) / 10;
-  const level = e >= 0.3 ? "渡り切れずに信号をもう1回待つ人が、かなり出ます" : e >= 0.1 ? "渡り切れずに信号をもう1回待つ人が、出ることがあります" : "";
-  return `<div class="sub">通学路の交差点の信号待ち(約${waitMin}分)を含めて計算しています。${level ? `この時間帯は、${level}。` : ""}</div>`;
+  return `<div class="sub">通学路の交差点の信号待ち(約${waitMin}分)を含めて計算しています。<button type="button" class="postbtn" id="crossPostBtn">交差点の様子を投稿</button></div>`;
 }
 // 下校: 校門を出て歩いて駅に着く時刻(reach)より後に発車する電車に乗れる。余裕が2分未満なら「ぎりぎり」。
 function judgeFor(sec, limit, legs) {
@@ -1386,6 +1485,30 @@ function deviceId() {
   }
   return d;
 }
+
+$("#crossBtns").innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" data-level="${n}"><span class="lv lv${n}">${n}</span>　<b>${esc(CONFIG.CROSS_LEVELS[n][0])}</b><span class="hint">${esc(CONFIG.CROSS_LEVELS[n][1])}</span></button>`).join("");
+$("#goal").addEventListener("click", (e) => {
+  if (!e.target.closest("#crossPostBtn")) return;
+  $("#crossMsg").textContent = "";
+  $("#crossDlg").showModal();
+});
+$("#crossClose").addEventListener("click", () => $("#crossDlg").close());
+$("#crossBtns").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-level]");
+  if (!b) return;
+  const msg = $("#crossMsg");
+  msg.textContent = "送信中…";
+  try {
+    const r = await fetch(CONFIG.WORKER + "/api/cross", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ level: Number(b.dataset.level), device: deviceId() }) });
+    if (r.status === 429) { msg.textContent = "続けて投稿されています。少し待ってから、もう一度投稿してください。"; return; }
+    if (!r.ok) throw new Error(String(r.status));
+    msg.textContent = "投稿しました。ありがとうございます。";
+    const d = new Date(Date.now() + 9 * 3600e3);
+    state.crossPosts = [...(state.crossPosts || []), [d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds(), Number(b.dataset.level)]]; // 自分の投稿を、すぐ反映する
+    render();
+    setTimeout(() => $("#crossDlg").close(), 1200);
+  } catch { msg.textContent = "投稿できませんでした。電波のよい場所で、もう一度お試しください。"; }
+});
 
 let crowdTarget = null;
 $("#crowdBtns").innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" data-level="${n}"><span class="lv lv${n}">${n}</span>　<b>${esc(CONFIG.CROWD[n])}</b><span class="hint">${esc(CONFIG.CROWD_HINT[n])}</span></button>`).join("");
