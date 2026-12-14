@@ -38,6 +38,7 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
     const { pathname } = new URL(request.url);
     if (request.method === "POST" && pathname === "/api/crowd") return postCrowd(request, env, cors);
+    if (request.method === "POST" && pathname === "/api/cross") return postCross(request, env, cors);
     if (request.method === "POST" && pathname.startsWith("/api/survey")) return manageSurvey(request, env, cors, pathname);
     if (request.method === "POST" && pathname.startsWith("/api/crowd/")) return manageCrowd(request, env, cors, pathname);
     if (request.method === "POST" && pathname.startsWith("/api/schedule/")) return manageSchedule(request, env, cors, pathname);
@@ -64,6 +65,9 @@ export default {
         ttl = TTL.crowd;
         const dt = dayTypeOf(Math.floor(Date.now() / 1000), await getHolidays()).daytype;
         text = await cached(ctx, `crowd-${dt}-${ids.join("_")}`, ttl, () => loadCrowd(env, ids, dt));
+      } else if (pathname === "/api/cross") {
+        ttl = 30;
+        text = await cached(ctx, "cross", ttl, () => loadCross(env));
       } else if (pathname === "/api/unkou") {
         ttl = TTL.unkou;
         text = await cached(ctx, "unkou", ttl, loadUnkou);
@@ -216,6 +220,35 @@ async function postCrowd(request, env, cors) {
   return json({ ok: true }, 200, cors);
 }
 
+// 交差点の様子の投稿(登校の道の信号がある交差点)。ログインなし。個人を特定する情報は入れない。
+// 同じ端末は2分に1回、1時間に30回まで。
+async function postCross(request, env, cors) {
+  if (!env.DB) return json({ error: "not_configured" }, 503, cors);
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "bad_request" }, 400, cors); }
+  const device = String(b.device || ""), level = Number(b.level);
+  if (!/^[0-9a-fA-F-]{16,64}$/.test(device) || !Number.isInteger(level) || level < 1 || level > 5) return json({ error: "bad_request" }, 400, cors);
+  const now = Math.floor(Date.now() / 1000);
+  const ipKey = `ci:${await shortHash(request.headers.get("CF-Connecting-IP") || "")}`, devKey = `cd:${device}`, soonKey = `cs:${device}`;
+  const count = async (k, sec) => (await env.DB.prepare("SELECT COUNT(*) AS c FROM rate WHERE k = ? AND ts > ?").bind(k, now - sec).first()).c;
+  if (await count(soonKey, 120) >= 1) return json({ error: "too_soon" }, 429, cors);
+  if (await count(devKey, 3600) >= 30 || await count(ipKey, 3600) >= 200) return json({ error: "too_many" }, 429, cors);
+  const addRate = (k) => env.DB.prepare("INSERT INTO rate (k, ts) VALUES (?, ?)").bind(k, now);
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO cross_posts (level, created, owner) VALUES (?, ?, ?)").bind(level, now, await ownerOf(device)),
+    addRate(soonKey), addRate(devKey), addRate(ipKey),
+    env.DB.prepare("DELETE FROM rate WHERE ts < ?").bind(now - 3600),
+  ]);
+  return json({ ok: true }, 200, cors);
+}
+// 直近30分の投稿(新しい順に最大40件)。[投稿時刻(UNIX秒), 段階(1〜5)] の並び
+async function loadCross(env) {
+  if (!env.DB) return "[]";
+  const now = Math.floor(Date.now() / 1000);
+  const { results } = await env.DB.prepare("SELECT created, level FROM cross_posts WHERE created > ? ORDER BY created DESC LIMIT 40").bind(now - 1800).all();
+  return JSON.stringify(results.map((r) => [r.created, r.level]));
+}
+
 // 祝日の一覧(holidays-jp)。Worker の中で6時間ほど使い回す。取れなければ土日だけを休日にする。
 let holidayCache = { at: 0, set: new Set() };
 async function getHolidays() {
@@ -286,6 +319,7 @@ async function cleanupOld(env, all = false) {
   if (all) {
     stmts.push(env.DB.prepare("DELETE FROM posts WHERE created < ?").bind(now - BASE.keepDays * 86400));
     stmts.push(env.DB.prepare("DELETE FROM survey WHERE created < ?").bind(now - 365 * 86400)); // アンケートは1年で消す
+    stmts.push(env.DB.prepare("DELETE FROM cross_posts WHERE created < ?").bind(now - BASE.keepDays * 86400));
   }
   await env.DB.batch(stmts);
 }
