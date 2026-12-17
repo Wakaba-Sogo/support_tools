@@ -1556,7 +1556,10 @@ $("#rideBtn").addEventListener("click", () => {
   if (!state.cfg || !state.running) { alert("データを読み込み中です。少し待ってからお試しください。"); return; }
   const excluded = new Set(CONFIG.EXCLUDED_NAMES); // 駅の選択メニューと同じ範囲(京王線・高尾線・相模原線の1〜54番。井の頭線・競馬場線・動物園線は除く)
   const ids = [...new Set(state.cfg.pos_list.filter((q) => q.kind === "駅" && /^E0\d\d$/.test(q.ID || "") && parseInt(q.ID.slice(2), 10) <= 54 && !excluded.has(normName(q.name))).map((q) => String(parseInt(q.ID.slice(2), 10))))].sort((a, b) => lineOrder(a) - lineOrder(b));
-  $("#rideSt").innerHTML = ids.map((st) => `<option value="${st}">${esc(stationName(st))}駅</option>`).join("");
+  const map = nameStMap(), chofu = map.get(normName("調布")), kitano = map.get(normName("北野"));
+  // 路線ごとに分ける。分岐する駅は、両方の路線に出す(調布: 京王線と相模原線、北野: 京王線と高尾線)
+  const groups = [["京王線(新線を含む)", (n) => n <= 37], ["相模原線", (n) => n >= 44 || String(n) === chofu], ["高尾線", (n) => (n >= 38 && n <= 43) || String(n) === kitano]];
+  $("#rideSt").innerHTML = groups.map(([label, ok]) => `<optgroup label="${esc(label)}">${ids.filter((st) => ok(parseInt(st, 10))).map((st) => `<option value="${st}">${esc(stationName(st))}駅</option>`).join("")}</optgroup>`).join("");
   $("#rideSt").value = store.get("ridest", CONFIG.STATION.st);
   $("#rideMsg").textContent = "";
   renderRideList();
