@@ -120,7 +120,7 @@ footer{font-size:12px; color:var(--sub); margin-top:24px}
 dialog{width:calc(100% - 28px); max-width:420px; padding:16px; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:12px}
 dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog h2{margin-bottom:8px}
-.lvbtns{display:grid; gap:8px; margin:12px 0}
+.lvbtns, .ridelist{display:grid; gap:8px; margin:12px 0}
 .howto{margin:0 0 12px; padding:8px 12px; background:var(--card); border:1px solid var(--line); border-radius:8px; font-size:14px}
 .howto summary{cursor:pointer; font-weight:700; color:var(--blue)}
 .howto ol{margin:8px 0; padding-left:1.4em}
@@ -130,8 +130,8 @@ dialog h2{margin-bottom:8px}
 .q legend{padding:0 6px; font-weight:700; font-size:14px}
 .q label{display:block; padding:5px 0}
 #svSum{white-space:pre-wrap; font-size:13px}
-.lvbtns .hint{display:block; margin-top:2px; font-size:12px; color:var(--sub)}
-.lvbtns button, .closebtn{font:inherit; padding:10px 12px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px; cursor:pointer; text-align:left}
+.lvbtns .hint, .ridelist .hint{display:block; margin-top:2px; font-size:12px; color:var(--sub)}
+.lvbtns button, .ridelist button, .closebtn{font:inherit; padding:10px 12px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px; cursor:pointer; text-align:left}
 .closebtn{width:100%; text-align:center}
 .note-text{white-space:pre-wrap; margin-top:2px; color:var(--ink)}
 .wds label{display:inline-flex; align-items:center; gap:3px; margin:0 10px 0 0; font-size:14px; color:var(--ink)}
@@ -149,6 +149,7 @@ footer a{color:var(--sub)}
 <main>
   <h1><img class="logo" src="logo-64.png" alt="" width="32" height="32"><span>若葉総合高校 通学ナビ<small class="unofficial">非公式</small></span></h1>
   <p class="toplink"><a id="delayLink" target="_blank" rel="noopener noreferrer">遅延証明書はこちら(京王電鉄)</a>
+    <button type="button" id="rideBtn">走行中の列車に混雑を投稿</button>
     <button type="button" id="myPosts">混雑の投稿を管理</button>
     <button type="button" id="myDaysBtn">自分の日程を追加</button>
     <button type="button" id="surveyBtn">アンケートに答える</button></p>
@@ -283,6 +284,16 @@ footer a{color:var(--sub)}
   <p class="sub">投稿は匿名です。名前や位置情報は保存されません。投稿は、このあとの30分ほどの予測に使います。</p>
   <p class="sub" id="crossMsg" role="status"></p>
   <button type="button" class="closebtn" id="crossClose">閉じる</button>
+</dialog>
+
+<dialog id="rideDlg" aria-labelledby="rideTitle">
+  <h2 id="rideTitle">いま乗っている列車に投稿</h2>
+  <p class="sub">乗り換えなどで、一覧にない列車に乗っているときは、ここから投稿できます。いま走っている列車の位置から探します。</p>
+  <label for="rideSt">停車中の駅、または、いま出たばかりの駅</label>
+  <select id="rideSt"></select>
+  <div class="ridelist" id="rideList"></div>
+  <p class="sub" id="rideMsg" role="status"></p>
+  <button type="button" class="closebtn" id="rideClose">閉じる</button>
 </dialog>
 
 <dialog id="crowdDlg" aria-labelledby="crowdTitle">
@@ -756,6 +767,7 @@ async function refresh() {
     const viewKey = `${state.mode}|${state.origin}|${state.dest}`;
     const listMode = from ? state.dest === T : state.origin === T; // 若葉台に着く(若葉台を発車する)列車の一覧を見るか
     const running = flatten(traffic).filter((t) => t.line !== "I"); // 井の頭線は対象外
+    state.running = running; // 「走行中の列車に投稿」で使う
     await loadUnyou();
     const dias = await getDias(running.map((t) => t.tr));
     const predicted = await predictFromUnyouAndDia(running, dias);
@@ -1509,6 +1521,59 @@ $("#crossBtns").addEventListener("click", async (e) => {
     render();
     setTimeout(() => $("#crossDlg").close(), 1200);
   } catch { msg.textContent = "投稿できませんでした。電波のよい場所で、もう一度お試しください。"; }
+});
+
+/* ===== 走行中の列車に投稿(一覧に出ていない列車でも、位置から選んで投稿できる) ===== */
+// 駅の近くにいる列車: その駅に停車中、または、その駅を出て、次の駅へ向かっている途中の列車
+function trainsNear(st) {
+  const name = normName(stationName(st)), map = nameStMap();
+  const out = [];
+  for (const t of state.running || []) {
+    if (!t.posId || !state.cfg.pos[t.posId]) continue;
+    if (t.atStation) { const m = /^E0*(\d+)$/.exec(t.posId); if (m && m[1] === st) out.push(t); continue; }
+    const parts = state.cfg.pos[t.posId].split(/[～〜~]/).map((x) => normName(x.trim()));
+    if (parts.length !== 2 || !parts.includes(name)) continue;
+    const other = map.get(parts.find((x) => x !== name) || "");
+    if (!other) continue;
+    const down = t.ki === "1"; // 下り(新宿から離れる向き)
+    if (down ? lineOrder(other) > lineOrder(st) : lineOrder(other) < lineOrder(st)) out.push(t); // st を出て、次の駅へ向かっている
+  }
+  return out;
+}
+function renderRideList() {
+  const st = $("#rideSt").value;
+  const list = trainsNear(st);
+  $("#rideList").innerHTML = list.length ? list.map((t, i) => {
+    const sy = state.cfg.sy[t.sy_tr] || state.cfg.sy[t.sy] || {};
+    const dest = state.cfg.ik[t.ik_tr] || state.cfg.ik[t.ik] || "";
+    return `<button type="button" data-i="${i}"><span class="chip ${esc(typeCls(t, sy))}">${esc(sy.iconname || "")}</span> <b>${esc(dest)}行き</b> ${t.ki === "1" ? "下り" : "上り"}<span class="hint">${esc(posText(t))}${t.dl && parseInt(t.dl, 10) > 0 ? `・約${parseInt(t.dl, 10)}分遅れ` : ""}</span></button>`;
+  }).join("") : '<p class="sub">その駅の近くに、列車が見つかりません。駅を変えるか、少し待ってからもう一度お試しください。</p>';
+  $("#rideList").dataset.st = st;
+  rideCands = list;
+}
+let rideCands = [];
+$("#rideBtn").addEventListener("click", () => {
+  if (!state.cfg || !state.running) { alert("データを読み込み中です。少し待ってからお試しください。"); return; }
+  const ids = [...new Set(state.cfg.pos_list.filter((q) => q.kind === "駅" && /^E0\d\d$/.test(q.ID || "")).map((q) => String(parseInt(q.ID.slice(2), 10))))].sort((a, b) => lineOrder(a) - lineOrder(b));
+  $("#rideSt").innerHTML = ids.map((st) => `<option value="${st}">${esc(stationName(st))}駅</option>`).join("");
+  $("#rideSt").value = store.get("ridest", CONFIG.STATION.st);
+  $("#rideMsg").textContent = "";
+  renderRideList();
+  $("#rideDlg").showModal();
+});
+$("#rideSt").addEventListener("change", () => { store.set("ridest", $("#rideSt").value); renderRideList(); });
+$("#rideClose").addEventListener("click", () => $("#rideDlg").close());
+$("#rideList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-i]");
+  const t = b && rideCands[Number(b.dataset.i)];
+  if (!t) return;
+  const st = $("#rideList").dataset.st;
+  crowdTarget = { tr: t.tr, sts: [st], from: st };
+  $("#crowdSt").innerHTML = `<option value="${esc(st)}">${esc(stationName(st))}駅</option>`;
+  $("#crowdSt").value = st;
+  $("#crowdMsg").textContent = "";
+  $("#rideDlg").close();
+  $("#crowdDlg").showModal();
 });
 
 let crowdTarget = null;
