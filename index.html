@@ -1561,11 +1561,19 @@ $("#rideBtn").addEventListener("click", () => {
   const groups = [["京王線(新線を含む)", (n) => n <= 37], ["相模原線", (n) => n >= 44 || String(n) === chofu], ["高尾線", (n) => (n >= 38 && n <= 43) || String(n) === kitano]];
   $("#rideSt").innerHTML = groups.map(([label, ok]) => `<optgroup label="${esc(label)}">${ids.filter((st) => ok(parseInt(st, 10))).map((st) => `<option value="${st}">${esc(stationName(st))}駅</option>`).join("")}</optgroup>`).join("");
   $("#rideSt").value = store.get("ridest", CONFIG.STATION.st);
+  const grp = store.get("ridegrp", ""); // 前回選んだ路線(調布・北野のように、複数の路線にある駅のため)
+  const opt = [...$("#rideSt").querySelectorAll("optgroup")].filter((g) => g.label === grp).flatMap((g) => [...g.children]).find((o) => o.value === $("#rideSt").value);
+  if (opt) opt.selected = true;
   $("#rideMsg").textContent = "";
   renderRideList();
   $("#rideDlg").showModal();
 });
-$("#rideSt").addEventListener("change", () => { store.set("ridest", $("#rideSt").value); renderRideList(); });
+$("#rideSt").addEventListener("change", () => {
+  const o = $("#rideSt").selectedOptions[0];
+  store.set("ridest", $("#rideSt").value);
+  store.set("ridegrp", o && o.parentElement ? o.parentElement.label || "" : "");
+  renderRideList();
+});
 $("#rideClose").addEventListener("click", () => $("#rideDlg").close());
 $("#rideList").addEventListener("click", (e) => {
   const b = e.target.closest("[data-i]");
