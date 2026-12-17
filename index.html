@@ -1554,7 +1554,8 @@ function renderRideList() {
 let rideCands = [];
 $("#rideBtn").addEventListener("click", () => {
   if (!state.cfg || !state.running) { alert("データを読み込み中です。少し待ってからお試しください。"); return; }
-  const ids = [...new Set(state.cfg.pos_list.filter((q) => q.kind === "駅" && /^E0\d\d$/.test(q.ID || "")).map((q) => String(parseInt(q.ID.slice(2), 10))))].sort((a, b) => lineOrder(a) - lineOrder(b));
+  const excluded = new Set(CONFIG.EXCLUDED_NAMES); // 駅の選択メニューと同じ範囲(京王線・高尾線・相模原線の1〜54番。井の頭線・競馬場線・動物園線は除く)
+  const ids = [...new Set(state.cfg.pos_list.filter((q) => q.kind === "駅" && /^E0\d\d$/.test(q.ID || "") && parseInt(q.ID.slice(2), 10) <= 54 && !excluded.has(normName(q.name))).map((q) => String(parseInt(q.ID.slice(2), 10))))].sort((a, b) => lineOrder(a) - lineOrder(b));
   $("#rideSt").innerHTML = ids.map((st) => `<option value="${st}">${esc(stationName(st))}駅</option>`).join("");
   $("#rideSt").value = store.get("ridest", CONFIG.STATION.st);
   $("#rideMsg").textContent = "";
